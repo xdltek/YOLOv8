@@ -24,9 +24,14 @@ namespace
  */
 bool update_config_from_model(const RppInferEngine& infer_engine, YoloV8Config& config)
 {
+    const bool valid_output_type = infer_engine.hasPlanarDflOutput()
+        ? infer_engine.getOutputDataType() == infer1::DataType::kBF
+        : infer_engine.getOutputDataType() == infer1::DataType::kFLOAT;
     if (infer_engine.getInputDataType() != infer1::DataType::kFLOAT ||
-        infer_engine.getOutputDataType() != infer1::DataType::kFLOAT) {
-        std::cerr << "The current YOLOv8 path only supports float input/output tensors." << std::endl;
+        !valid_output_type) {
+        std::cerr << "YOLOv8 requires an FP32 input, FP32 integrated rows, or "
+                     "BF16 planar DFL bindings."
+                  << std::endl;
         return false;
     }
 
@@ -40,9 +45,10 @@ bool update_config_from_model(const RppInferEngine& infer_engine, YoloV8Config& 
         return false;
     }
 
-    // Standard YOLOv8 detection exports use [1, 4 + classes, anchors] or
-    // [1, anchors, 4 + classes]. Infer the class count from the smaller of
-    // the two non-batch axes so COCO and OIV7 heads share the same pipeline.
+    // Standard normalized exports use [rows, 4 + classes]. The adaptive
+    // high-resolution path reports [rows, 4 * DFL bins + classes] because its
+    // per-scale planes are decoded after inference. Both paths derive their
+    // class count from tensor semantics instead of model names or resolutions.
     int first_axis = -1;
     int second_axis = -1;
     for (int i = 0; i < config.output_dimensions.nbDims; ++i) {
@@ -66,7 +72,13 @@ bool update_config_from_model(const RppInferEngine& infer_engine, YoloV8Config& 
         return false;
     }
     const int feature_channels = std::min(first_axis, second_axis);
-    config.class_count = feature_channels - 4;
+    config.class_count = infer_engine.hasPlanarDflOutput()
+        ? feature_channels - 64
+        : feature_channels - 4;
+    if (config.class_count <= 0) {
+        std::cerr << "Unable to infer a valid YOLOv8 class count." << std::endl;
+        return false;
+    }
     return true;
 }
 
@@ -87,7 +99,16 @@ YoloV8Pipeline::YoloV8Pipeline() = default;
 /**
  * @brief Destroy module owners and release runtime resources.
  */
-YoloV8Pipeline::~YoloV8Pipeline() = default;
+YoloV8Pipeline::~YoloV8Pipeline()
+{
+    if (pipeline_stream_ != nullptr) rtStreamSynchronize(pipeline_stream_);
+    postprocessor_.reset();
+    preprocessor_.reset();
+    infer_engine_.reset();
+    if (inference_start_event_ != nullptr) rtEventDestroy(inference_start_event_);
+    if (inference_end_event_ != nullptr) rtEventDestroy(inference_end_event_);
+    if (pipeline_stream_ != nullptr) rtStreamDestroy(pipeline_stream_);
+}
 
 /**
  * @brief Initialize model runtime, derive tensor shapes, and build postprocessing.
@@ -103,6 +124,13 @@ bool YoloV8Pipeline::init(const YoloV8PipelineOptions& options, const std::vecto
     config_ = options.config;
     if (!class_names.empty()) {
         config_.class_count = static_cast<int>(class_names.size());
+    }
+    if (rtStreamCreate(&pipeline_stream_) != rtSuccess ||
+        rtEventCreateWithFlags(&inference_start_event_, rtEventEnableTiming) != rtSuccess ||
+        rtEventCreateWithFlags(&inference_end_event_, rtEventEnableTiming) != rtSuccess) {
+        std::cerr << "Unable to create the YOLOv8 pipeline stream or timing events."
+                  << std::endl;
+        return false;
     }
 
     // Build the model engine first so input/output dimensions can drive downstream modules.
@@ -132,8 +160,25 @@ bool YoloV8Pipeline::initPostprocessor(const std::vector<std::string>& class_nam
     PERF_SCOPE_CATE("yolov8_pipeline_init_postprocess", "postprocess");
     (void)class_names;
 
+    YoloV8PostprocessConfig postprocess_config;
+    postprocess_config.output_rows = config_.output_dimensions.d[0];
+    postprocess_config.output_dimensions = config_.output_dimensions.d[1];
+    postprocess_config.class_count = config_.class_count;
+    postprocess_config.confidence_threshold = config_.score_threshold;
+    postprocess_config.nms_threshold = config_.nms_threshold;
+    postprocess_config.max_output_boxes = 300;
+    postprocess_config.agnostic = config_.agnostic;
+    postprocess_config.has_box_confidence = false;
+    postprocess_config.has_dfl_logits = infer_engine_->hasPlanarDflOutput();
+    postprocess_config.dfl_planar_output = infer_engine_->hasPlanarDflOutput();
+    postprocess_config.dfl_bins = 16;
+    postprocess_config.output_is_fp32 =
+        infer_engine_->getOutputDataType() == infer1::DataType::kFLOAT;
+    postprocess_config.input_width = config_.input_width;
+    postprocess_config.input_height = config_.input_height;
+
     postprocessor_ = std::make_unique<YoloV8Postprocessor>();
-    return postprocessor_->init(config_);
+    return postprocessor_->init(postprocess_config);
 }
 
 /**
@@ -237,13 +282,13 @@ bool YoloV8Pipeline::runInput(const void* data,
     (void)row_stride_bytes;
     (void)channels;
 
-    // Each call owns its output vector and reports compute latency separately from transfer fields.
+    // Each call owns its output vector and records wall-clock end-to-end latency.
     detections.clear();
     YoloV8StageTimes local_times;
+    const auto total_begin = std::chrono::steady_clock::now();
 
     LetterboxInfo letterbox;
     RppPreprocessProfile preprocess_profile;
-    auto preprocess_start = std::chrono::high_resolution_clock::now();
     {
         PERF_SCOPE_CATE("yolov8_pipeline_preprocess_stage", "preprocess");
         // Preprocessing workspaces are sized lazily to match the largest source seen so far.
@@ -263,58 +308,72 @@ bool YoloV8Pipeline::runInput(const void* data,
         if (!preprocessor_->run(input,
                                 infer_engine_->getInputDeviceBuffer(),
                                 letterbox,
-                                nullptr,
+                                pipeline_stream_,
                                 &preprocess_profile)) {
             return false;
         }
-        // SRAM is temporary workspace; release it before postprocess needs its own runtime buffers.
-        preprocessor_->releaseSramBuffers();
+        // High-resolution planar DFL inference needs the SRAM returned by the
+        // synchronized channel-partitioned preprocessor. Lower resolutions keep
+        // their workspace resident to avoid per-frame allocation overhead.
+        if (postprocessor_->usesTemporarySram() ||
+            infer_engine_->hasPlanarDflOutput()) {
+            preprocessor_->releaseSramBuffers();
+        }
     }
-    auto preprocess_stop = std::chrono::high_resolution_clock::now();
-    local_times.preprocess_ms = preprocess_profile.total_ms > 0.0 ?
-                                preprocess_profile.total_ms :
-                                elapsed_ms(preprocess_start, preprocess_stop);
+    local_times.preprocess_ms = preprocess_profile.total_ms;
     local_times.input_h2d_ms = preprocess_profile.host_to_device_ms;
     local_times.input_h2d_bytes = preprocess_profile.host_to_device_bytes;
 
-    auto inference_start = std::chrono::high_resolution_clock::now();
+    if (rtEventRecord(inference_start_event_, pipeline_stream_) != rtSuccess) return false;
     {
         PERF_SCOPE_CATE("yolov8_pipeline_inference_stage", "inference");
         // Demos control warmup separately; this loop is the explicit per-run inference count.
         for (int i = 0; i < options_.inference_count; ++i) {
-            if (!infer_engine_->execute()) {
+            if (!infer_engine_->enqueue(pipeline_stream_)) {
                 return false;
             }
         }
     }
-    auto inference_stop = std::chrono::high_resolution_clock::now();
-    local_times.inference_ms = elapsed_ms(inference_start, inference_stop);
-
+    if (rtEventRecord(inference_end_event_, pipeline_stream_) != rtSuccess) return false;
     YoloV8PostprocessProfile postprocess_profile;
-    auto postprocess_start = std::chrono::high_resolution_clock::now();
     {
         PERF_SCOPE_CATE("yolov8_pipeline_postprocess_stage", "postprocess");
         // Postprocessing consumes the device output buffer and restores boxes to source coordinates.
         if (!postprocessor_->run(infer_engine_->getOutputDeviceBuffer(),
                                  letterbox,
                                  detections,
-                                 nullptr,
-                                 &postprocess_profile)) {
+                                 pipeline_stream_,
+                                 &postprocess_profile,
+                                 infer_engine_->getPlanarDflOutputDeviceBuffers())) {
             return false;
         }
     }
-    auto postprocess_stop = std::chrono::high_resolution_clock::now();
-    local_times.postprocess_ms = postprocess_profile.total_ms > 0.0 ?
-                                 postprocess_profile.total_ms :
-                                 elapsed_ms(postprocess_start, postprocess_stop);
-    local_times.output_d2h_ms = postprocess_profile.device_to_host_ms;
+    float inference_ms = 0.0F;
+    if (rtEventElapsedTime(&inference_ms, inference_start_event_,
+                           inference_end_event_) != rtSuccess) {
+        return false;
+    }
+    local_times.inference_ms = inference_ms;
+    local_times.postprocess_ms = postprocess_profile.nms_device_ms;
+    local_times.postprocess_decode_ms = postprocess_profile.dfl_decode_device_ms;
+    local_times.postprocess_pack_ms = postprocess_profile.head_pack_device_ms;
+    local_times.postprocess_nms_ms = postprocess_profile.nms_core_device_ms;
+    local_times.postprocess_compact_ms = postprocess_profile.compact_device_ms;
+    local_times.output_d2h_ms = postprocess_profile.device_to_host_device_ms;
     local_times.output_d2h_bytes = postprocess_profile.device_to_host_bytes;
+    local_times.logical_output_bytes = postprocess_profile.logical_output_bytes;
+    local_times.host_parse_ms = postprocess_profile.host_parse_ms;
 
-    // End-to-end compute time follows the printed stage summary.
-    double compute_ms = local_times.preprocess_ms +
-                        local_times.inference_ms +
-                        local_times.postprocess_ms;
-    local_times.end_to_end_ms = compute_ms > 0.0 ? compute_ms : 0.0;
+    local_times.accelerator_compute_ms = local_times.preprocess_ms +
+                                         local_times.inference_ms +
+                                         local_times.postprocess_ms;
+    local_times.end_to_end_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - total_begin).count();
+    const double measured_device_ms = local_times.input_h2d_ms +
+        local_times.accelerator_compute_ms + local_times.output_d2h_ms;
+    local_times.host_overhead_ms = std::max(
+        0.0, local_times.end_to_end_ms - measured_device_ms -
+                 local_times.host_parse_ms);
 
     if (times != nullptr) {
         *times = local_times;

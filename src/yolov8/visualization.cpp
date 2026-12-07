@@ -9,6 +9,9 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <fstream>
+#include <iomanip>
+
 namespace
 {
 /**
@@ -65,4 +68,23 @@ void draw_detections(cv::Mat& image, const std::vector<Detection>& detections, c
 bool save_detection_image(const std::string& output_path, const cv::Mat& image)
 {
     return cv::imwrite(output_path, image);
+}
+
+bool save_detection_json(const std::string& output_path,
+                         const std::vector<Detection>& detections)
+{
+    std::ofstream output(output_path);
+    if (!output) return false;
+    output << std::setprecision(9) << "{\n  \"detections\": [";
+    for (std::size_t index = 0; index < detections.size(); ++index) {
+        const Detection& detection = detections[index];
+        output << (index == 0U ? "\n" : ",\n")
+               << "    {\"class_id\": " << detection.class_id
+               << ", \"confidence\": " << detection.confidence
+               << ", \"box\": [" << detection.box.x << ", "
+               << detection.box.y << ", " << detection.box.width << ", "
+               << detection.box.height << "]}";
+    }
+    output << (detections.empty() ? "" : "\n") << "  ]\n}\n";
+    return static_cast<bool>(output);
 }

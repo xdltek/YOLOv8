@@ -8,6 +8,7 @@
 #include "detection_types.h"
 
 #include <opencv2/core.hpp>
+#include <rpp_runtime.h>
 
 #include <cstddef>
 #include <memory>
@@ -40,6 +41,14 @@ struct YoloV8StageTimes
     double preprocess_ms = 0.0;
     double inference_ms = 0.0;
     double postprocess_ms = 0.0;
+    double postprocess_decode_ms = 0.0;
+    double postprocess_pack_ms = 0.0;
+    double postprocess_nms_ms = 0.0;
+    double postprocess_compact_ms = 0.0;
+    double host_parse_ms = 0.0;
+    double host_overhead_ms = 0.0;
+    double accelerator_compute_ms = 0.0;
+    size_t logical_output_bytes = 0U;
     double end_to_end_ms = 0.0;
 };
 
@@ -138,6 +147,9 @@ private:
     int preprocessor_width_ = 0;
     int preprocessor_height_ = 0;
     bool initialized_ = false;
+    rtStream_t pipeline_stream_ = nullptr;
+    rtEvent_t inference_start_event_ = nullptr;
+    rtEvent_t inference_end_event_ = nullptr;
 };
 
 #endif // XDLTEK_SAMPLES_YOLOV8_PIPELINE_H

@@ -26,4 +26,8 @@ void draw_detections(cv::Mat& image, const std::vector<Detection>& detections, c
  */
 bool save_detection_image(const std::string& output_path, const cv::Mat& image);
 
+/** @brief Save machine-readable detections for numerical validation. */
+bool save_detection_json(const std::string& output_path,
+                         const std::vector<Detection>& detections);
+
 #endif // XDLTEK_SAMPLES_YOLOV8_VISUALIZATION_H

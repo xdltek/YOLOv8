@@ -1,0 +1,69 @@
+.param .u32 loop_count
+.param .u32 row_size
+.param .u32 iou_matrix
+.param .u32 scores
+
+// U8 matrix variant of nms_bitonic_post_iou_score_suppress.
+// The byte mask is widened to U16 before the existing predicate accumulation.
+
+LDPARAM.U16 [tbDim.x], S0
+LDPARAM.U16 [tbDim.y], S1
+LDPARAM.U16 [tid_xyz], S2
+CFGXYZ S0, S1, S2
+MMOV 0, DVA
+MOVE.U32 0, VAB
+##
+COPY VAB, IAB
+COPY VAB, ICD
+COPYEXT VAB, IEF
+COPYEXT VAB, IGH
+##
+LDPARAM.U16 [loop_count], S20
+LDPARAM.U32 [row_size], DS3
+LDPARAM.U32 [iou_matrix], DS0
+LDPARAM.U32 [scores], DS1
+MOVE.U16 0x0000, S21
+MOVE.U16 0x0001, S22
+MOVE.U32 0, DS12
+ADD.U32 DS0, DS12, DS4
+LDPARAM.U32 [tid_base], DS13
+LDPARAM.U32 [tid_depack], DS12
+LOADCONT DS13, MB
+DECTID.X MB, DS12, VA
+##
+COPY VA, IA
+MOVE.U16 0x0000, VA
+##
+COPY VA, IB
+##
+$NMS_BITONIC_POST_IOU_U8_LOOP:
+LOADCONT.BEN DS4, MB
+CVT.U8.U16 MB, VA
+##
+COPY VA, IC
+CMP.U16.GT IA, S21, VA
+##
+COPY VA, ID
+AND.U16 IC, VA, VA
+##
+OR.U16 IB, VA, VA
+##
+COPY VA, IB
+##
+ADD.U32 DS4, DS3, DS4
+ADD.U16 S21, S22, S21
+SUB.U16 S20, S22, S20
+JMPC S20, $NMS_BITONIC_POST_IOU_U8_LOOP
+##
+CMP.U16.NEQ IB, 0x0000, VA
+##
+COPYEXT VA, IH
+MOVE.U16 0x0000, VA
+##
+COPYEXT VA, IE
+LOADCONT DS1, MB
+COPY MB, IA
+MERGE MB, VA, IH, VA
+##
+STORECONT DS1, VA
+##

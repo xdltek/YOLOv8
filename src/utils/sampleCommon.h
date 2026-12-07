@@ -314,8 +314,13 @@ inline uint32_t getElementSize(infer1::DataType t) {
         case infer1::DataType::kFLOAT:
             return 4;
         case infer1::DataType::kHALF:
+        case infer1::DataType::kBF:
+        case infer1::DataType::kINT16:
+        case infer1::DataType::kUINT16:
             return 2;
         case infer1::DataType::kINT8:
+        case infer1::DataType::kUINT8:
+        case infer1::DataType::kBOOL:
             return 1;
         default:
             throw std::runtime_error("unsupported data type: " + data_type_to_string(t));

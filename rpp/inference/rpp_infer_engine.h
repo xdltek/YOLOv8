@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
 
 /**
  * @brief Reusable OpenRT inference wrapper that owns the model engine, bindings, and context.
@@ -23,6 +24,7 @@ public:
      */
     explicit RppInferEngine(const std::string& onnx_path)
         : onnx_model_path_(onnx_path) {}
+    ~RppInferEngine();
 
     /**
      * @brief Parse ONNX, build the OpenRT engine, allocate bindings, and create execution context.
@@ -54,6 +56,10 @@ public:
      * @brief Return the model output tensor data type.
      */
     infer1::DataType getOutputDataType() const { return output_data_type_; }
+    /** @brief Return true when high-resolution DFL/class planes are separate bindings. */
+    bool hasPlanarDflOutput() const { return output_is_planar_dfl_; }
+    /** @brief Return ordered reg/class bindings for strides 8, 16, and 32. */
+    std::vector<const void*> getPlanarDflOutputDeviceBuffers() const;
 
     /**
      * @brief Return the device buffer bound to the model input tensor.
@@ -65,19 +71,30 @@ public:
     void* getOutputDeviceBuffer() const;
 
     /**
-     * @brief Execute the runtime context synchronously with current device bindings.
+     * @brief Queue one inference pass on the caller-owned pipeline stream.
      */
-    bool execute();
+    bool enqueue(rtStream_t stream);
 
 private:
-    /**
-     * @brief Run synchronous inference on the current execution context.
-     */
-    bool executeContext();
+    /** @brief Create execution state once and retain it for all submitted frames. */
+    bool ensureExecutionContext();
+    /** @brief Queue the runtime context without an implicit host synchronization. */
+    bool enqueueContext(rtStream_t stream);
 
     std::shared_ptr<infer1::IEngine> engine_ptr_ {nullptr};
     std::shared_ptr<samplesCommon::RppBufferManager> buffer_ptr_ {nullptr};
     std::unique_ptr<infer1::IExecutionContext> context_ptr_ {nullptr};
+    std::shared_ptr<infer1::IEngine> backbone_engine_ptr_ {nullptr};
+    std::shared_ptr<samplesCommon::RppBufferManager> backbone_buffer_ptr_ {nullptr};
+    std::unique_ptr<infer1::IExecutionContext> backbone_context_ptr_ {nullptr};
+    std::vector<std::string> stage_boundary_names_;
+    std::vector<void*> stage_boundary_buffers_;
+    std::vector<std::size_t> stage_boundary_offsets_;
+    std::vector<std::size_t> stage_boundary_bytes_;
+    std::string stage_combined_name_;
+    void* stage_combined_buffer_ = nullptr;
+    std::size_t stage_combined_bytes_ = 0U;
+    bool staged_backbone_ = false;
 
     int input_width_ = 0;
     int input_height_ = 0;
@@ -86,6 +103,8 @@ private:
 
     std::string input_name_;
     std::string output_name_;
+    std::vector<std::string> output_names_;
+    bool output_is_planar_dfl_ = false;
     infer1::Dims output_dimensions_;
     infer1::DataType input_data_type_ {infer1::DataType::kFLOAT};
     infer1::DataType output_data_type_ {infer1::DataType::kFLOAT};

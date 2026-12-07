@@ -50,6 +50,7 @@ install_manifest.txt
 *.profdata
 *.profraw
 *.s
+!third_party/rpp_nms_opt/kernel/**/*.s
 *.so
 *.so.*
 

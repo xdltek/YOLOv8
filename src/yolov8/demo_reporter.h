@@ -79,6 +79,7 @@ inline void print_summary(const YoloV8StageTimes& times,
     double total_ms = times.end_to_end_ms * static_cast<double>(loop_count);
     double input_kib = static_cast<double>(times.input_h2d_bytes) / 1024.0;
     double output_kib = static_cast<double>(times.output_d2h_bytes) / 1024.0;
+    double logical_output_kib = static_cast<double>(times.logical_output_bytes) / 1024.0;
 
     std::cout << std::fixed << std::setprecision(3) << color(kBlue)
               << "\n+------------------------------------------------------------------+\n"
@@ -100,7 +101,14 @@ inline void print_summary(const YoloV8StageTimes& times,
               << "  Preprocess               : " << times.preprocess_ms << " ms\n"
               << "  OpenRT inference         : " << times.inference_ms << " ms\n"
               << "  Postprocess              : " << times.postprocess_ms << " ms\n"
-              << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB)\n"
+              << "    DFL decode             : " << times.postprocess_decode_ms << " ms\n"
+              << "    Head layout pack       : " << times.postprocess_pack_ms << " ms\n"
+              << "    Device NMS             : " << times.postprocess_nms_ms << " ms\n"
+              << "    Result compact         : " << times.postprocess_compact_ms << " ms\n"
+              << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB fixed packet)\n"
+              << "  Host result parse        : " << times.host_parse_ms << " ms  (" << logical_output_kib << " KiB valid data)\n"
+              << "  Host/runtime overhead    : " << times.host_overhead_ms << " ms\n"
+              << "  Accelerator compute      : " << times.accelerator_compute_ms << " ms\n"
               << color(kBold) << "\n  RESULT\n" << color(kReset)
               << "  Visualization            : " << output_path << "\n"
               << color(kBlue) << "+------------------------------------------------------------------+\n" << color(kReset)

@@ -1,7 +1,3 @@
-/**
- * @file rpp_preprocess_kernels.cu
- * @brief RPP-like CUDA kernels for YOLO letterbox resize and normalization.
- */
 #include "rpp_preprocess_kernels.cuh"
 
 #include <__clang_cuda_builtin_vars.h>
@@ -26,12 +22,14 @@ __global__ void letterbox_resize_norm_i420_kernel(const unsigned char* y_base,
                                                   int resized_height,
                                                   int pad_left,
                                                   int pad_top,
-                                                  int content_only)
+                                                  int content_only,
+                                                  int requested_channel)
 {
     // Each launch lane writes one output pixel for one NCHW channel.
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
-    int c = blockIdx.z;
+    int c = requested_channel >= 0 ? requested_channel : blockIdx.z;
+    int output_plane = requested_channel >= 0 ? 0 : c;
 
     // Content-only launches already point at the top-left model tensor content offset.
     // This scalar branch removes padding predicates from the common optimized path.
@@ -80,10 +78,9 @@ __global__ void letterbox_resize_norm_i420_kernel(const unsigned char* y_base,
     rgb_value = rpp_select(rgb_value, R, static_cast<short>(c == 0));
     float resized_value = static_cast<float>(rgb_value) * (1.0f / 255.0f);
     float normalized = rpp_select(0.0f, resized_value, inside);
-    int dst_idx = c * output_width * output_height + y * output_width + x;
+    int dst_idx = output_plane * output_width * output_height + y * output_width + x;
     output[dst_idx] = normalized;
 }
-
 /**
  * @brief Clear one NCHW float tensor before a content-only launch fills the resized area.
  */
@@ -111,12 +108,14 @@ __global__ void letterbox_resize_norm_hwc_kernel(const unsigned char* input,
                                                  int resized_width,
                                                  int resized_height,
                                                  int pad_left,
-                                                 int pad_top)
+                                                 int pad_top,
+                                                 int requested_channel)
 {
     // Each lane owns one output coordinate and one channel plane.
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
-    int c = blockIdx.z;
+    int c = requested_channel >= 0 ? requested_channel : blockIdx.z;
+    int output_plane = requested_channel >= 0 ? 0 : c;
     int rel_x = x - pad_left;
     int rel_y = y - pad_top;
     short inside = static_cast<short>((rel_x >= 0) & (rel_x < resized_width) &
@@ -135,7 +134,7 @@ __global__ void letterbox_resize_norm_hwc_kernel(const unsigned char* input,
     int input_channel = channel_base + c * channel_step;
     float resized_value = static_cast<float>(input[(sy * input_width + sx) * 3 + input_channel]) * (1.0f / 255.0f);
     float normalized = rpp_select(0.0f, resized_value, inside);
-    int dst_idx = c * output_width * output_height + y * output_width + x;
+    int dst_idx = output_plane * output_width * output_height + y * output_width + x;
     output[dst_idx] = normalized;
 }
 
@@ -151,12 +150,14 @@ __global__ void letterbox_resize_norm_chw_kernel(const unsigned char* input,
                                                  int resized_width,
                                                  int resized_height,
                                                  int pad_left,
-                                                 int pad_top)
+                                                 int pad_top,
+                                                 int requested_channel)
 {
     // The source and destination are both planar, so channel selects the source plane directly.
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
-    int c = blockIdx.z;
+    int c = requested_channel >= 0 ? requested_channel : blockIdx.z;
+    int output_plane = requested_channel >= 0 ? 0 : c;
     int rel_x = x - pad_left;
     int rel_y = y - pad_top;
     short inside = static_cast<short>((rel_x >= 0) & (rel_x < resized_width) &
@@ -174,7 +175,7 @@ __global__ void letterbox_resize_norm_chw_kernel(const unsigned char* input,
     int input_plane = c * input_width * input_height;
     float resized_value = static_cast<float>(input[input_plane + sy * input_width + sx]) * (1.0f / 255.0f);
     float normalized = rpp_select(0.0f, resized_value, inside);
-    int dst_idx = c * output_width * output_height + y * output_width + x;
+    int dst_idx = output_plane * output_width * output_height + y * output_width + x;
     output[dst_idx] = normalized;
 }
 
@@ -192,7 +193,8 @@ void launch_letterbox_resize_norm_i420_to_nchw_f32(rtStream_t stream,
                                                    int resized_height,
                                                    float,
                                                    float pad_x,
-                                                   float pad_y)
+                                                   float pad_y,
+                                                   int output_channel)
 {
     // Convert letterbox padding from metadata floats to kernel integer offsets.
     int pad_left = static_cast<int>(pad_x);
@@ -211,7 +213,7 @@ void launch_letterbox_resize_norm_i420_to_nchw_f32(rtStream_t stream,
     threadsPerBlock.z = 1;
     blocksPerGrid.x = 1;
     blocksPerGrid.y = output_height;
-    blocksPerGrid.z = 3;
+    blocksPerGrid.z = output_channel >= 0 ? 1 : 3;
 
     // Fast path: clear the full model tensor once, then launch resize only over the content region.
     // Padding lanes are already zero, so the I420 kernel does not spend work on letterbox borders.
@@ -240,7 +242,8 @@ void launch_letterbox_resize_norm_i420_to_nchw_f32(rtStream_t stream,
             resized_height,
             0,
             0,
-            1);
+            1,
+            output_channel);
         return;
     }
 
@@ -257,9 +260,9 @@ void launch_letterbox_resize_norm_i420_to_nchw_f32(rtStream_t stream,
         resized_height,
         pad_left,
         pad_top,
-        0);
+        0,
+        output_channel);
 }
-
 /**
  * @brief Launch the HWC RGB/BGR-to-NCHW preprocessing kernel for one image.
  */
@@ -275,7 +278,8 @@ void launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(rtStream_t stream,
                                                      int resized_height,
                                                      float,
                                                      float pad_x,
-                                                     float pad_y)
+                                                     float pad_y,
+                                                     int output_channel)
 {
     // Convert letterbox padding from metadata floats to kernel integer offsets.
     int pad_left = static_cast<int>(pad_x);
@@ -289,7 +293,7 @@ void launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(rtStream_t stream,
     threadsPerBlock.z = 1;
     blocksPerGrid.x = 1;
     blocksPerGrid.y = output_height;
-    blocksPerGrid.z = 3;
+    blocksPerGrid.z = output_channel >= 0 ? 1 : 3;
 
     if (resized_width > 0 && resized_height > 0 && output_width <= 8191 && resized_width <= 8191) {
         zero_nchw_f32_kernel<<<blocksPerGrid, threadsPerBlock, 0, stream>>>(
@@ -315,7 +319,8 @@ void launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(rtStream_t stream,
             resized_width,
             resized_height,
             0,
-            0);
+            0,
+            output_channel);
         return;
     }
 
@@ -331,9 +336,9 @@ void launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(rtStream_t stream,
         resized_width,
         resized_height,
         pad_left,
-        pad_top);
+        pad_top,
+        output_channel);
 }
-
 /**
  * @brief Launch the planar RGB CHW-to-NCHW preprocessing kernel for one image.
  */
@@ -348,7 +353,8 @@ void launch_letterbox_resize_norm_chw_u8_to_nchw_f32(rtStream_t stream,
                                                      int resized_height,
                                                      float,
                                                      float pad_x,
-                                                     float pad_y)
+                                                     float pad_y,
+                                                     int output_channel)
 {
     // Convert letterbox padding from metadata floats to kernel integer offsets.
     int pad_left = static_cast<int>(pad_x);
@@ -362,7 +368,7 @@ void launch_letterbox_resize_norm_chw_u8_to_nchw_f32(rtStream_t stream,
     threadsPerBlock.z = 1;
     blocksPerGrid.x = 1;
     blocksPerGrid.y = output_height;
-    blocksPerGrid.z = 3;
+    blocksPerGrid.z = output_channel >= 0 ? 1 : 3;
 
     letterbox_resize_norm_chw_kernel<<<blocksPerGrid, threadsPerBlock, 0, stream>>>(
         static_cast<const unsigned char*>(input),
@@ -374,5 +380,7 @@ void launch_letterbox_resize_norm_chw_u8_to_nchw_f32(rtStream_t stream,
         resized_width,
         resized_height,
         pad_left,
-        pad_top);
+        pad_top,
+        output_channel);
 }
+// End of RPP preprocessing kernel launch wrappers.

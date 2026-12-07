@@ -50,6 +50,13 @@ YoloV8StageTimes average_times(const YoloV8StageTimes& total, int count)
     average.preprocess_ms = total.preprocess_ms * scale;
     average.inference_ms = total.inference_ms * scale;
     average.postprocess_ms = total.postprocess_ms * scale;
+    average.postprocess_decode_ms = total.postprocess_decode_ms * scale;
+    average.postprocess_nms_ms = total.postprocess_nms_ms * scale;
+    average.postprocess_compact_ms = total.postprocess_compact_ms * scale;
+    average.host_parse_ms = total.host_parse_ms * scale;
+    average.host_overhead_ms = total.host_overhead_ms * scale;
+    average.accelerator_compute_ms = total.accelerator_compute_ms * scale;
+    average.logical_output_bytes = count > 0 ? total.logical_output_bytes / static_cast<size_t>(count) : total.logical_output_bytes;
     average.end_to_end_ms = total.end_to_end_ms * scale;
     return average;
 }
@@ -82,6 +89,9 @@ int main(int argc, char** argv)
     program.add_argument("-o", "--output")
             .default_value(std::string("../output/output_yuv.jpg"))
             .help("path of visualization output image.");
+    program.add_argument("--detections-json")
+            .default_value(std::string())
+            .help("optional path for machine-readable final detections.");
     program.add_argument("-l", "--loop")
             .default_value(1)
             .help("measured full-pipeline loop count after one warmup pass.")
@@ -108,6 +118,8 @@ int main(int argc, char** argv)
     std::string model_path = expand_user_path(program.get<std::string>("--model"));
     std::string yuv_path = expand_user_path(program.get<std::string>("--input"));
     std::string output_path = expand_user_path(program.get<std::string>("--output"));
+    std::string detections_json = program.get<std::string>("--detections-json");
+    if (!detections_json.empty()) detections_json = expand_user_path(detections_json);
     int yuv_width = program.get<int>("--yuv-width");
     int yuv_height = program.get<int>("--yuv-height");
     int repeat_count = program.get<int>("--loop");
@@ -196,6 +208,13 @@ int main(int argc, char** argv)
         total_times.preprocess_ms += loop_times.preprocess_ms;
         total_times.inference_ms += loop_times.inference_ms;
         total_times.postprocess_ms += loop_times.postprocess_ms;
+        total_times.postprocess_decode_ms += loop_times.postprocess_decode_ms;
+        total_times.postprocess_nms_ms += loop_times.postprocess_nms_ms;
+        total_times.postprocess_compact_ms += loop_times.postprocess_compact_ms;
+        total_times.host_parse_ms += loop_times.host_parse_ms;
+        total_times.host_overhead_ms += loop_times.host_overhead_ms;
+        total_times.accelerator_compute_ms += loop_times.accelerator_compute_ms;
+        total_times.logical_output_bytes += loop_times.logical_output_bytes;
         total_times.end_to_end_ms += loop_times.end_to_end_ms;
         demo_reporter::print_progress(i + 1, repeat_count, progress_start);
     }
@@ -204,6 +223,10 @@ int main(int argc, char** argv)
     draw_detections(frame, output, class_list);
     if (!save_detection_image(output_path, frame)) {
         std::cerr << "Failed to save image: " << output_path << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (!detections_json.empty() && !save_detection_json(detections_json, output)) {
+        std::cerr << "Failed to save detection JSON: " << detections_json << std::endl;
         return EXIT_FAILURE;
     }
 

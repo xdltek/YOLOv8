@@ -49,6 +49,7 @@ clean_build_outputs() {
            "${build_dir}/cmake_install.cmake" \
            "${build_dir}/compile_commands.json" \
            "${build_dir}/install_manifest.txt" \
+           "${build_dir}/rpp_nms_opt" \
            "${build_dir}/bin" \
            "${build_dir}/lib" \
            "${build_dir}/assets" \

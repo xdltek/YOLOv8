@@ -1,7 +1,3 @@
-/**
- * @file rpp_yolo_preprocessor.h
- * @brief Reusable RPP YOLO preprocessing interface.
- */
 #ifndef XDLTEK_SAMPLES_RPP_YOLO_PREPROCESSOR_H
 #define XDLTEK_SAMPLES_RPP_YOLO_PREPROCESSOR_H
 
@@ -12,7 +8,7 @@
 #include <cstddef>
 
 /**
- * @brief Supported source layouts accepted by the RPP YOLO preprocessor.
+ * @brief Supported source layouts accepted by the RPP YOLOv8 preprocessor.
  */
 enum class PreprocessInputFormat
 {
@@ -20,8 +16,6 @@ enum class PreprocessInputFormat
     RGB_HWC,
     BGR_HWC,
     RGB_CHW,
-    NV12,
-    NV21,
 };
 
 /**
@@ -60,7 +54,7 @@ struct RppPreprocessProfile
 };
 
 /**
- * @brief RPP-backed YOLO letterbox, colorspace conversion, resize, and normalization module.
+ * @brief RPP-backed YOLOv8 letterbox, colorspace conversion, resize, and normalization module.
  */
 class RppYoloPreprocessor
 {
@@ -87,18 +81,18 @@ public:
      * @brief Configure accepted source dimensions and model input shape.
      * @param max_input_width Maximum source width this instance may process.
      * @param max_input_height Maximum source height this instance may process.
-     * @param model_width YOLO model input width.
-     * @param model_height YOLO model input height.
+     * @param model_width YOLOv8 model input width.
+     * @param model_height YOLOv8 model input height.
      */
     bool init(int max_input_width, int max_input_height, int model_width, int model_height);
 
     /**
-     * @brief Run RPP YOLO preprocessing into the model input device buffer.
+     * @brief Run RPP YOLOv8 preprocessing into the model input device buffer.
      * @param input Host or device input descriptor.
      * @param model_input_device Destination model input buffer in device memory.
      * @param letterbox Output metadata needed to restore boxes after inference.
      * @param stream Optional runtime stream.
-     * @param profile Optional timing profile populated for demo logs.
+     * @param profile Optional timing profile populated for application logs.
      */
     bool run(const PreprocessInput& input,
              void* model_input_device,
@@ -150,17 +144,21 @@ private:
     int max_input_height_ = 0;
     int model_width_ = 0;
     int model_height_ = 0;
-
     void* host_input_device_ = nullptr;
     size_t host_input_capacity_ = 0;
     void* host_input_pinned_ = nullptr;
     size_t host_input_pinned_capacity_ = 0;
     void* input_sram_ = nullptr;
     size_t input_sram_capacity_ = 0;
-    void* rgb_chw_sram_ = nullptr;
-    size_t rgb_chw_sram_capacity_ = 0;
     void* model_input_sram_ = nullptr;
     size_t model_input_sram_capacity_ = 0;
+    int last_partition_mode_ = -1;
+
+    rtStream_t run_stream_ = nullptr;
+    rtEvent_t h2d_start_event_ = nullptr;
+    rtEvent_t h2d_end_event_ = nullptr;
+    rtEvent_t preprocess_start_event_ = nullptr;
+    rtEvent_t preprocess_end_event_ = nullptr;
 };
 
 /**

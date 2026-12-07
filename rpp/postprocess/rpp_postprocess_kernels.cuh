@@ -1,0 +1,67 @@
+#ifndef XDLTEK_YOLOV8_RPP_POSTPROCESS_KERNELS_CUH
+#define XDLTEK_YOLOV8_RPP_POSTPROCESS_KERNELS_CUH
+
+#include <rpp_runtime.h>
+
+#include <cstdint>
+
+void launch_decode_yolov8_dfl_scale(rtStream_t stream,
+                                    const void* regression_sram,
+                                    void* boxes_sram,
+                                    int input_width,
+                                    int input_height,
+                                    int stride);
+
+void launch_pack_yolov8_channel_major(rtStream_t stream,
+                                      const void* boxes_fp32_sram,
+                                      const void* classes_bf16_sram,
+                                      void* row_major_sram,
+                                      int rows,
+                                      int class_count);
+
+void launch_restore_yolov8_selected(rtStream_t stream,
+                                    const void* selected_detections_sram,
+                                    const void* selected_count_sram,
+                                    void* compact_sram,
+                                    int output_capacity,
+                                    float letterbox_scale,
+                                    float letterbox_pad_x,
+                                    float letterbox_pad_y,
+                                    int source_width,
+                                    int source_height);
+
+void launch_restore_yolov8_selected_fp32_boxes(
+    rtStream_t stream,
+    const void* selected_detections_sram,
+    const void* selected_indices_sram,
+    const void* selected_count_sram,
+    const void* boxes_fp32_sram,
+    void* compact_sram,
+    int output_rows,
+    int output_capacity,
+    float letterbox_scale,
+    float letterbox_pad_x,
+    float letterbox_pad_y,
+    int source_width,
+    int source_height);
+
+void launch_compact_yolo_nms_results(rtStream_t stream,
+                                     const void* rows_sram,
+                                     const void* indices_sram,
+                                     const void* count_sram,
+                                     void* compact_sram,
+                                     int output_rows,
+                                     int output_dimensions,
+                                     int class_count,
+                                     bool has_box_confidence,
+                                     bool select_best_class,
+                                     bool rows_are_gathered,
+                                     int index_tuple_size,
+                                     int output_capacity,
+                                     float letterbox_scale,
+                                     float letterbox_pad_x,
+                                     float letterbox_pad_y,
+                                     int source_width,
+                                     int source_height);
+
+#endif

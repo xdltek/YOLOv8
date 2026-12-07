@@ -1,7 +1,3 @@
-/**
- * @file rpp_preprocess_kernels.cuh
- * @brief RPP preprocessing kernel launcher declarations for YOLO inputs.
- */
 #ifndef XDLTEK_SAMPLES_RPP_PREPROCESS_KERNELS_CUH
 #define XDLTEK_SAMPLES_RPP_PREPROCESS_KERNELS_CUH
 
@@ -21,7 +17,8 @@ void launch_letterbox_resize_norm_i420_to_nchw_f32(rtStream_t stream,
                                                    int resized_height,
                                                    float scale,
                                                    float pad_x,
-                                                   float pad_y);
+                                                   float pad_y,
+                                                   int output_channel = -1);
 
 /**
  * @brief Letterbox-resize interleaved RGB/BGR HWC input and normalize it into NCHW float model layout.
@@ -38,7 +35,8 @@ void launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(rtStream_t stream,
                                                      int resized_height,
                                                      float scale,
                                                      float pad_x,
-                                                     float pad_y);
+                                                     float pad_y,
+                                                     int output_channel = -1);
 
 /**
  * @brief Letterbox-resize planar RGB CHW input and normalize it into NCHW float model layout.
@@ -54,6 +52,7 @@ void launch_letterbox_resize_norm_chw_u8_to_nchw_f32(rtStream_t stream,
                                                      int resized_height,
                                                      float scale,
                                                      float pad_x,
-                                                     float pad_y);
+                                                     float pad_y,
+                                                     int output_channel = -1);
 
 #endif // XDLTEK_SAMPLES_RPP_PREPROCESS_KERNELS_CUH
