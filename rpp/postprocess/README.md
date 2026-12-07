@@ -8,10 +8,10 @@ This module converts YOLOv8 detection output into source-coordinate detection re
 
 ## Responsibilities
 
-- Resolve static `[1,C,N]`, `[C,N]`, or `[N,C]` YOLOv8 detection layouts.
-- Transpose channel-major output to row-major form on RPP.
-- Fuse FP32-to-BF16 conversion, box/class slicing, score reduction, and NMS in one OpenRT/RppRT engine.
-- Restore selected pixel-space `xywh` boxes from letterboxed model coordinates to source coordinates.
+- Resolve qualified static YOLOv8 detection layouts.
+- Consume either an integrated FP32 detection tensor or six BF16 regression/class planes from the three YOLOv8 scales.
+- Decode split DFL boxes, pack class rows, compact score-qualified candidates, and run the project-local `opt_nms` implementation on RPP.
+- Restore selected pixel-space `xywh` boxes to source coordinates on RPP and return one fixed-size compact result packet.
 
 ## Output Contract
 
@@ -26,19 +26,21 @@ Validated contracts include:
 | Input | Output | Classes |
 |---|---|---:|
 | `[1,3,640,640]` | `[1,84,8400]` | 80 |
-| `[1,3,640,640]` | `[1,605,8400]` | 601 |
-| `[1,3,1280,1024]` | `[1,84,26880]` | 80 |
+| `[1,3,1024,1280]` | `[1,84,26880]` | 80 |
+| `[1,3,1088,1920]` | `[1,84,42840]` | 80 |
 
-The pipeline derives the class count from the output feature axis. Classification, segmentation, pose, oriented-box, dynamic-shape, and embedded-NMS outputs require separate postprocessing.
+The qualified release scope is static COCO80 detection. Classification, segmentation, pose, oriented-box, custom-class, dynamic-shape, and embedded-NMS outputs require separate postprocessing and validation.
+
+For split DFL heads, per-scale regression and class data reuse one temporary SRAM region. Decoded boxes, packed rows, and score-compaction buffers remain in the same bounded workspace until fixed-capacity `opt_nms` inputs have been prepared. The measured workspace is 9,519,108 bytes at 1280×1024 and 14,529,092 bytes at 1920×1088, below the 22 MiB application planning limit.
 
 ## CPU Boundary
 
-Transpose, score reduction, and NMS execute on RPP. The host receives NMS indices plus BF16 boxes and scores, recovers the selected class ID, restores source coordinates, and prepares records for reporting or OpenCV visualization.
+DFL decode, layout packing, score reduction, NMS, class recovery, coordinate restoration, and result compaction execute on RPP. The host receives one fixed-size packet containing only the result header and compact detection records. There is no CPU decode or NMS fallback.
 
 ## Main API
 
-- `YoloV8Postprocessor::init()` validates the model contract, builds the fused engine, and allocates persistent buffers.
-- `YoloV8Postprocessor::run()` executes the fused device stage, transfers result data, and restores selected detections.
+- `YoloV8Postprocessor::init()` validates the model contract, compiles the project-local `opt_nms` plan, and allocates persistent device/host result buffers.
+- `YoloV8Postprocessor::run()` executes the SRAM-bounded device path and performs one compact result D2H.
 
 ---
 
@@ -52,10 +54,10 @@ Transpose, score reduction, and NMS execute on RPP. The host receives NMS indice
 
 ## 模块职责
 
-- 解析静态 `[1,C,N]`、`[C,N]` 或 `[N,C]` YOLOv8 检测布局。
-- 在 RPP 上将 channel-major 输出转置为 row-major。
-- 在一个 OpenRT/RppRT engine 中融合 FP32-to-BF16、框/类别切分、分数归约和 NMS。
-- 将像素坐标 `xywh` 检测框从 letterbox 模型坐标恢复到源图坐标。
+- 解析已验证的静态 YOLOv8 检测布局。
+- 接收集成的 FP32 检测 tensor，或来自 YOLOv8 三个尺度的六路 BF16 regression/class 平面。
+- 在 RPP 上完成拆分 DFL 框解码、类别行重排、置信度候选压缩，并运行工程内置 `opt_nms`。
+- 在 RPP 上将像素坐标 `xywh` 检测框恢复到源图坐标，并返回一个固定大小的紧凑结果包。
 
 ## 输出契约
 
@@ -70,16 +72,18 @@ Transpose, score reduction, and NMS execute on RPP. The host receives NMS indice
 | 输入 | 输出 | 类别数 |
 |---|---|---:|
 | `[1,3,640,640]` | `[1,84,8400]` | 80 |
-| `[1,3,640,640]` | `[1,605,8400]` | 601 |
-| `[1,3,1280,1024]` | `[1,84,26880]` | 80 |
+| `[1,3,1024,1280]` | `[1,84,26880]` | 80 |
+| `[1,3,1088,1920]` | `[1,84,42840]` | 80 |
 
-Pipeline 从输出 feature 轴自动推导类别数。分类、分割、姿态、旋转框、动态 shape 和内嵌 NMS 输出需要单独适配后处理。
+本版本的合格范围为静态 COCO80 检测。分类、分割、姿态、旋转框、自定义类别、动态 shape 和内嵌 NMS 输出需要单独适配和验证。
+
+对于拆分 DFL head，各尺度 regression 和 class 数据复用一块临时 SRAM。解码框、重排行和分数压缩 buffer 会保留在同一个有边界 workspace 中，直至生成固定容量的 `opt_nms` 输入。1280×1024 下的实测 workspace 为 9,519,108 字节，1920×1088 下为 14,529,092 字节，均低于应用的 22 MiB 规划上限。
 
 ## CPU 边界
 
-转置、分数归约和 NMS 在 RPP 上执行。Host 接收 NMS 索引以及 BF16 框和分数，恢复选中类别 ID 和源图坐标，并生成用于结果报告或 OpenCV 可视化的记录。
+DFL 解码、layout 重排、分数归约、NMS、类别恢复、坐标恢复和结果压缩均在 RPP 上执行。Host 仅接收一个包含结果头和紧凑检测记录的固定大小结果包，不存在 CPU decode 或 NMS fallback。
 
 ## 主要 API
 
-- `YoloV8Postprocessor::init()` 校验模型契约、构建融合 engine 并分配持久 buffer。
-- `YoloV8Postprocessor::run()` 执行融合 device 阶段、传输结果数据并恢复选中的检测结果。
+- `YoloV8Postprocessor::init()` 校验模型契约、编译工程内置 `opt_nms` 计划，并分配持久的 device/host 结果 buffer。
+- `YoloV8Postprocessor::run()` 执行受 SRAM 边界约束的 device 路径，并完成一次紧凑结果 D2H。

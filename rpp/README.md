@@ -17,7 +17,7 @@ Related documentation: [API documentation](../docs/api/README.md): public API in
 - [`preprocess/`](preprocess/README.md)
   YOLO input preprocessing on RPP. It provides host-side wrapper code plus RPP kernels for RGB/BGR image input and I420 YUV frame input.
 - [`postprocess/`](postprocess/README.md)
-  YOLOv8 output postprocessing on RPP. One fused graph transposes channel-major output, casts it to BF16, slices boxes and class scores, and runs NMS.
+  YOLOv8 output postprocessing on RPP. It decodes qualified integrated or split DFL outputs, compacts candidates, runs the project-local `opt_nms`, and returns compact detections.
 
 ## Call Flow
 
@@ -61,7 +61,7 @@ The RPP layer keeps intermediate tensors on the device whenever possible:
 - Input H2D happens before preprocessing. RGB/BGR demos copy decoded image bytes; YUV demos copy the I420 frame bytes.
 - Preprocessing output stays on the device and is consumed directly by `RppInferEngine`.
 - Inference output stays on the device and is consumed directly by `YoloV8Postprocessor`.
-- Output D2H copies NMS indices plus BF16 box and score tensors required to restore selected detections for drawing.
+- Output D2H copies one fixed-size packet containing the result header and compact source-coordinate detection records.
 
 The CPU does not run YOLOv8 decode or NMS. Unsupported output layouts fail during initialization instead of silently switching to a CPU fallback.
 
@@ -133,7 +133,7 @@ For a non-YOLO model:
 - [`preprocess/`](preprocess/README.md)
   YOLO 输入前处理的 RPP 实现。该目录包含 host 侧封装代码，以及面向 RGB/BGR 图片输入和 I420 YUV 帧输入的 RPP kernel。
 - [`postprocess/`](postprocess/README.md)
-  YOLOv8 输出后处理的 RPP 实现。它解析 YOLOv8 tensor layout，准备 RT_NMS 输入，在支持时执行 NMS，并将 compact 检测结果返回 host。
+  YOLOv8 输出后处理的 RPP 实现。它解码已验证的集成输出或拆分 DFL 输出、压缩候选、运行工程内置 `opt_nms`，并返回紧凑检测结果。
 
 ## 调用流程
 
@@ -177,7 +177,7 @@ RPP 层会尽可能让中间 tensor 保留在 device 侧：
 - 输入 H2D 发生在前处理之前。RGB/BGR demo 复制解码后的图片字节；YUV demo 复制 I420 帧字节。
 - 前处理输出保留在 device 侧，并直接作为 `RppInferEngine` 的输入。
 - 推理输出保留在 device 侧，并直接作为 `YoloV8Postprocessor` 的输入。
-- 输出 D2H 复制 NMS 索引，以及恢复选中检测框所需的 BF16 框和分数 tensor。
+- 输出 D2H 复制一个固定大小结果包，其中包含结果头和源图坐标下的紧凑检测记录。
 
 CPU 不执行 YOLOv8 decode 或 NMS。不支持的输出 layout 会在初始化阶段直接失败，不会静默切换到 CPU fallback。
 

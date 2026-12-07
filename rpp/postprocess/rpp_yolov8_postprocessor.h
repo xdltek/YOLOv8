@@ -33,18 +33,13 @@ public:
 
 private:
     bool allocateDeviceResources();
-    bool decodeDflOnRpp(const std::vector<const void*>& split_dfl_outputs,
-                        rtStream_t stream,
-                        const void** boxes_output_device);
-    bool packDflRowsOnRpp(const std::vector<const void*>& split_dfl_outputs,
-                          const void* boxes_device,
-                          rtStream_t stream);
+    bool prepareSplitDflCandidates(
+        const std::vector<const void*>& split_dfl_outputs,
+        rtStream_t stream);
     bool compactNmsCandidates(const void* normalized_rows_device,
                               const void* fp32_boxes_device,
                               rtStream_t stream);
-    bool runCustomNms(const void* normalized_rows_device,
-                      const void* fp32_boxes_device,
-                      const LetterboxInfo& letterbox,
+    bool runCustomNms(const LetterboxInfo& letterbox,
                       rtStream_t stream);
     bool runDevice(const void* yolo_output_device,
                    const LetterboxInfo& letterbox,
@@ -60,17 +55,15 @@ private:
 
     void* host_packet_ = nullptr;
     void* compact_device_ = nullptr;
-    void* dfl_boxes_device_ = nullptr;
-    void* normalized_rows_device_ = nullptr;
     void* candidate_rows_device_ = nullptr;
     void* candidate_records_device_ = nullptr;
     void* candidate_total_device_ = nullptr;
     std::size_t compact_packet_bytes_ = 0U;
     std::size_t raw_rows_bytes_ = 0U;
-    std::size_t dfl_decode_sram_bytes_ = 0U;
     std::size_t dfl_boxes_bytes_ = 0U;
     std::size_t normalized_rows_bytes_ = 0U;
-    std::size_t dfl_pack_sram_bytes_ = 0U;
+    std::size_t split_scratch_bytes_ = 0U;
+    std::size_t split_prepare_sram_bytes_ = 0U;
     std::size_t candidate_rows_bytes_ = 0U;
     std::size_t candidate_records_bytes_ = 0U;
     std::size_t candidate_compact_sram_bytes_ = 0U;

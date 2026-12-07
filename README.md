@@ -325,16 +325,16 @@ All 15 model profiles completed RGB and I420 inference, for 30/30 successful wor
 | YOLOv8m 640×640 | 1.178 ms | 13.949 ms | 9.292 ms | 27.689 ms | 36.115 | 71.690 | 40.952 |
 | YOLOv8l 640×640 | 1.174 ms | 24.043 ms | 9.731 ms | 38.282 ms | 26.122 | 41.592 | 28.614 |
 | YOLOv8x 640×640 | 1.159 ms | 39.604 ms | 8.540 ms | 52.518 ms | 19.041 | 25.250 | 20.283 |
-| YOLOv8n 1280×1024 | 3.134 ms | 9.401 ms | 49.878 ms | 65.843 ms | 15.188 | 106.368 | 16.022 |
-| YOLOv8s 1280×1024 | 3.227 ms | 22.381 ms | 49.344 ms | 78.502 ms | 12.739 | 44.680 | 13.342 |
-| YOLOv8m 1280×1024 | 3.158 ms | 49.591 ms | 50.173 ms | 106.387 ms | 9.400 | 20.165 | 9.716 |
-| YOLOv8l 1280×1024 | 3.121 ms | 81.077 ms | 49.540 ms | 137.026 ms | 7.298 | 12.334 | 7.477 |
-| YOLOv8x 1280×1024 | 3.135 ms | 133.606 ms | 50.119 ms | 190.141 ms | 5.259 | 7.485 | 5.352 |
-| YOLOv8n 1920×1088 | 4.728 ms | 18.433 ms | 68.095 ms | 94.866 ms | 10.541 | 54.250 | 10.958 |
-| YOLOv8s 1920×1088 | 4.774 ms | 33.104 ms | 68.989 ms | 110.450 ms | 9.054 | 30.208 | 9.357 |
-| YOLOv8m 1920×1088 | 4.760 ms | 80.028 ms | 68.622 ms | 157.024 ms | 6.368 | 12.496 | 6.518 |
-| YOLOv8l 1920×1088 | 4.688 ms | 136.725 ms | 67.023 ms | 212.019 ms | 4.717 | 7.314 | 4.798 |
-| YOLOv8x 1920×1088 | 4.712 ms | 224.757 ms | 68.394 ms | 301.415 ms | 3.318 | 4.449 | 3.357 |
+| YOLOv8n 1280×1024 | 3.199 ms | 9.447 ms | 43.782 ms | 59.895 ms | 16.696 | 105.856 | 17.722 |
+| YOLOv8s 1280×1024 | 3.077 ms | 22.340 ms | 43.823 ms | 72.900 ms | 13.717 | 44.762 | 14.443 |
+| YOLOv8m 1280×1024 | 3.117 ms | 49.555 ms | 43.871 ms | 100.147 ms | 9.985 | 20.179 | 10.358 |
+| YOLOv8l 1280×1024 | 3.204 ms | 81.035 ms | 43.962 ms | 131.750 ms | 7.590 | 12.340 | 7.800 |
+| YOLOv8x 1280×1024 | 3.201 ms | 133.623 ms | 44.253 ms | 184.557 ms | 5.418 | 7.484 | 5.523 |
+| YOLOv8n 1920×1088 | 4.643 ms | 18.333 ms | 61.334 ms | 87.907 ms | 11.376 | 54.546 | 11.861 |
+| YOLOv8s 1920×1088 | 4.661 ms | 32.960 ms | 61.282 ms | 102.429 ms | 9.763 | 30.340 | 10.111 |
+| YOLOv8m 1920×1088 | 4.679 ms | 80.027 ms | 61.230 ms | 149.542 ms | 6.687 | 12.496 | 6.852 |
+| YOLOv8l 1920×1088 | 4.675 ms | 136.732 ms | 61.133 ms | 206.101 ms | 4.852 | 7.314 | 4.937 |
+| YOLOv8x 1920×1088 | 4.777 ms | 224.744 ms | 61.220 ms | 294.406 ms | 3.397 | 4.449 | 3.439 |
 
 Each result is the average of 20 measured RGB frames after one complete-pipeline warmup. Engine construction and visualization are excluded. H2D, preprocessing, model, postprocessing, and D2H stage times use timing-enabled RPP runtime events on the execution stream. End-to-end time uses a Host monotonic clock and includes the single H2D, all RPP/OpenRT processing, the single compact D2H, host result parsing, and runtime submission overhead. `OpenRT model FPS` is calculated from model execution only. `Accelerator compute FPS` covers RPP preprocessing, model execution, and RPP postprocessing while excluding Host/Device boundary transfers and host work.
 
@@ -752,16 +752,16 @@ build/bin/yolov8_yuv_frame_demo \
 | YOLOv8m 640×640 | 1.178 ms | 13.949 ms | 9.292 ms | 27.689 ms | 36.115 | 71.690 | 40.952 |
 | YOLOv8l 640×640 | 1.174 ms | 24.043 ms | 9.731 ms | 38.282 ms | 26.122 | 41.592 | 28.614 |
 | YOLOv8x 640×640 | 1.159 ms | 39.604 ms | 8.540 ms | 52.518 ms | 19.041 | 25.250 | 20.283 |
-| YOLOv8n 1280×1024 | 3.134 ms | 9.401 ms | 49.878 ms | 65.843 ms | 15.188 | 106.368 | 16.022 |
-| YOLOv8s 1280×1024 | 3.227 ms | 22.381 ms | 49.344 ms | 78.502 ms | 12.739 | 44.680 | 13.342 |
-| YOLOv8m 1280×1024 | 3.158 ms | 49.591 ms | 50.173 ms | 106.387 ms | 9.400 | 20.165 | 9.716 |
-| YOLOv8l 1280×1024 | 3.121 ms | 81.077 ms | 49.540 ms | 137.026 ms | 7.298 | 12.334 | 7.477 |
-| YOLOv8x 1280×1024 | 3.135 ms | 133.606 ms | 50.119 ms | 190.141 ms | 5.259 | 7.485 | 5.352 |
-| YOLOv8n 1920×1088 | 4.728 ms | 18.433 ms | 68.095 ms | 94.866 ms | 10.541 | 54.250 | 10.958 |
-| YOLOv8s 1920×1088 | 4.774 ms | 33.104 ms | 68.989 ms | 110.450 ms | 9.054 | 30.208 | 9.357 |
-| YOLOv8m 1920×1088 | 4.760 ms | 80.028 ms | 68.622 ms | 157.024 ms | 6.368 | 12.496 | 6.518 |
-| YOLOv8l 1920×1088 | 4.688 ms | 136.725 ms | 67.023 ms | 212.019 ms | 4.717 | 7.314 | 4.798 |
-| YOLOv8x 1920×1088 | 4.712 ms | 224.757 ms | 68.394 ms | 301.415 ms | 3.318 | 4.449 | 3.357 |
+| YOLOv8n 1280×1024 | 3.199 ms | 9.447 ms | 43.782 ms | 59.895 ms | 16.696 | 105.856 | 17.722 |
+| YOLOv8s 1280×1024 | 3.077 ms | 22.340 ms | 43.823 ms | 72.900 ms | 13.717 | 44.762 | 14.443 |
+| YOLOv8m 1280×1024 | 3.117 ms | 49.555 ms | 43.871 ms | 100.147 ms | 9.985 | 20.179 | 10.358 |
+| YOLOv8l 1280×1024 | 3.204 ms | 81.035 ms | 43.962 ms | 131.750 ms | 7.590 | 12.340 | 7.800 |
+| YOLOv8x 1280×1024 | 3.201 ms | 133.623 ms | 44.253 ms | 184.557 ms | 5.418 | 7.484 | 5.523 |
+| YOLOv8n 1920×1088 | 4.643 ms | 18.333 ms | 61.334 ms | 87.907 ms | 11.376 | 54.546 | 11.861 |
+| YOLOv8s 1920×1088 | 4.661 ms | 32.960 ms | 61.282 ms | 102.429 ms | 9.763 | 30.340 | 10.111 |
+| YOLOv8m 1920×1088 | 4.679 ms | 80.027 ms | 61.230 ms | 149.542 ms | 6.687 | 12.496 | 6.852 |
+| YOLOv8l 1920×1088 | 4.675 ms | 136.732 ms | 61.133 ms | 206.101 ms | 4.852 | 7.314 | 4.937 |
+| YOLOv8x 1920×1088 | 4.777 ms | 224.744 ms | 61.220 ms | 294.406 ms | 3.397 | 4.449 | 3.439 |
 
 每项结果均为完整 pipeline warmup 1 次后正式测量 20 帧 RGB 的平均值，不包含 engine 构建和可视化。H2D、前处理、模型、后处理和 D2H 阶段均使用执行流上的 RPP timing event 统计。端到端时间使用 Host 单调时钟，包含唯一的一次 H2D、全部 RPP/OpenRT 处理、唯一的一次紧凑 D2H、host 结果解析和 runtime 提交开销。`OpenRT 模型 FPS` 仅根据模型执行时间计算；`加速计算 FPS` 包含 RPP 前处理、模型执行和 RPP 后处理，不包含 Host/Device 边界传输及 host 工作。
 
