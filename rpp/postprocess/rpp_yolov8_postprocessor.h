@@ -39,6 +39,9 @@ private:
     bool packDflRowsOnRpp(const std::vector<const void*>& split_dfl_outputs,
                           const void* boxes_device,
                           rtStream_t stream);
+    bool compactNmsCandidates(const void* normalized_rows_device,
+                              const void* fp32_boxes_device,
+                              rtStream_t stream);
     bool runCustomNms(const void* normalized_rows_device,
                       const void* fp32_boxes_device,
                       const LetterboxInfo& letterbox,
@@ -59,12 +62,18 @@ private:
     void* compact_device_ = nullptr;
     void* dfl_boxes_device_ = nullptr;
     void* normalized_rows_device_ = nullptr;
+    void* candidate_rows_device_ = nullptr;
+    void* candidate_records_device_ = nullptr;
+    void* candidate_total_device_ = nullptr;
     std::size_t compact_packet_bytes_ = 0U;
     std::size_t raw_rows_bytes_ = 0U;
     std::size_t dfl_decode_sram_bytes_ = 0U;
     std::size_t dfl_boxes_bytes_ = 0U;
     std::size_t normalized_rows_bytes_ = 0U;
     std::size_t dfl_pack_sram_bytes_ = 0U;
+    std::size_t candidate_rows_bytes_ = 0U;
+    std::size_t candidate_records_bytes_ = 0U;
+    std::size_t candidate_compact_sram_bytes_ = 0U;
     std::size_t custom_nms_sram_bytes_ = 0U;
     bool custom_nms_uses_u16_ = false;
     int normalized_output_dimensions_ = 0;

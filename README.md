@@ -288,10 +288,10 @@ For a new YOLOv8-style application:
 
 ## Known Limitations
 
-- The application supports static FP32 YOLOv8 detection bindings. Dynamic shapes and non-detection tasks require separate adaptation.
+- Release qualification covers the static COCO80 detection contracts listed under [Validated Models](#validated-models). Dynamic shapes, non-detection tasks, custom-class heads, and unlisted resolutions require separate validation.
 - Supported output heads contain four pixel-space `xywh` channels followed by class scores, without embedded NMS.
 - The repository does not distribute, download, or verify ONNX model files.
-- COCO labels are embedded. Other taxonomies render as `class_<id>` unless the application is extended with the matching label table.
+- BF16 inference can move low-confidence detections across the configured `0.25` threshold. All qualified profiles produced non-empty detections in the release checks, but dataset-level mAP validation is required before claiming statistical accuracy equivalence to FP32 ONNX Runtime.
 - Reported performance is reference validation data. Revalidate it on the target hardware and software stack.
 
 ## Troubleshooting
@@ -304,49 +304,41 @@ For a new YOLOv8-style application:
 
 ## Validated Models
 
-The application was validated with three static FP32 detection contracts. Model files were local validation inputs only and are not repository or release artifacts.
+### SDK 1.6.12.1 validation on branch 1.6.12
 
-| Model family | Input | Output | Classes | Opset | Status |
-|---|---|---|---:|---:|---|
-| YOLOv8n/s/m/l/x COCO | `[1,3,640,640]` | `[1,84,8400]` | 80 | 17 | PASS |
-| YOLOv8n/s/m/l/x OIV7 | `[1,3,640,640]` | `[1,605,8400]` | 601 | 17 | PASS |
-| YOLOv8n/s/m/l/x COCO | `[1,3,1280,1024]` | `[1,84,26880]` | 80 | 18 | PASS |
+The application was qualified with static, simplified COCO80 YOLOv8n/s/m/l/x detection models at 640×640, 1280×1024, and 1920×1088. Large profiles expose the three regression and three class planes before the final integrated detect output, decode DFL on RPP, and use the project-local `opt_nms` path. Preprocessing and postprocessing keep each planned SRAM workspace within 22 MiB, with one input H2D and one compact-result D2H per frame. The customer ONNX file is not rewritten.
 
-Validation included ONNX checker, OpenRT/RPP engine construction, one full-pipeline warmup, 20 measured RGB frames, fused RPP postprocessing, and non-empty rendered output images. The 1280×1024 family also passed the I420 YUV application smoke test.
+| Model family | Input tensor | ONNX output | RGB validation | I420 validation | Status |
+|---|---|---|---|---|---|
+| YOLOv8n/s/m/l/x | `[1,3,640,640]` | `[1,84,8400]` | 20 measured frames, non-empty detections, rendered output | Functional result check | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1024,1280]` | `[1,84,26880]` | 20 measured frames, non-empty detections, rendered output | Functional result check | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1088,1920]` | `[1,84,42840]` | 20 measured frames, non-empty detections, rendered output | Functional result check | PASS |
 
-### COCO 640×640 performance
+All 15 model profiles completed RGB and I420 inference, for 30/30 successful workload combinations. Every combination produced non-empty detections and a rendered result without an SRAM or queue failure. Comparison with FP32 ONNX Runtime found several low-confidence differences near the `0.25` threshold; retained raw-output diagnostics locate those differences in BF16 inference before DFL decode and NMS. These single-image checks are accepted as the functional delivery gate for this release. Dataset-level mAP remains the required gate for any statistical accuracy-equivalence claim.
 
-| Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv8n 640×640 | 2.219 ms | 3.491 ms | 2.557 ms | 8.266 ms | 120.981 | PASS |
-| YOLOv8s 640×640 | 2.265 ms | 5.418 ms | 2.663 ms | 10.347 ms | 96.644 | PASS |
-| YOLOv8m 640×640 | 2.617 ms | 14.575 ms | 3.969 ms | 21.160 ms | 47.258 | PASS |
-| YOLOv8l 640×640 | 2.624 ms | 24.427 ms | 3.896 ms | 30.947 ms | 32.313 | PASS |
-| YOLOv8x 640×640 | 2.238 ms | 39.632 ms | 2.991 ms | 44.861 ms | 22.291 | PASS |
+#### SDK 1.6.12.1 RGB performance
 
-### OIV7 640×640 performance
+| Model | Preprocess | Model | Postprocess | End-to-end | End-to-end FPS | OpenRT model FPS | Accelerator compute FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| YOLOv8n 640×640 | 1.173 ms | 3.312 ms | 7.711 ms | 15.380 ms | 65.020 | 301.919 | 81.994 |
+| YOLOv8s 640×640 | 1.162 ms | 5.286 ms | 7.863 ms | 17.373 ms | 57.560 | 189.183 | 69.876 |
+| YOLOv8m 640×640 | 1.178 ms | 13.949 ms | 9.292 ms | 27.689 ms | 36.115 | 71.690 | 40.952 |
+| YOLOv8l 640×640 | 1.174 ms | 24.043 ms | 9.731 ms | 38.282 ms | 26.122 | 41.592 | 28.614 |
+| YOLOv8x 640×640 | 1.159 ms | 39.604 ms | 8.540 ms | 52.518 ms | 19.041 | 25.250 | 20.283 |
+| YOLOv8n 1280×1024 | 3.134 ms | 9.401 ms | 49.878 ms | 65.843 ms | 15.188 | 106.368 | 16.022 |
+| YOLOv8s 1280×1024 | 3.227 ms | 22.381 ms | 49.344 ms | 78.502 ms | 12.739 | 44.680 | 13.342 |
+| YOLOv8m 1280×1024 | 3.158 ms | 49.591 ms | 50.173 ms | 106.387 ms | 9.400 | 20.165 | 9.716 |
+| YOLOv8l 1280×1024 | 3.121 ms | 81.077 ms | 49.540 ms | 137.026 ms | 7.298 | 12.334 | 7.477 |
+| YOLOv8x 1280×1024 | 3.135 ms | 133.606 ms | 50.119 ms | 190.141 ms | 5.259 | 7.485 | 5.352 |
+| YOLOv8n 1920×1088 | 4.728 ms | 18.433 ms | 68.095 ms | 94.866 ms | 10.541 | 54.250 | 10.958 |
+| YOLOv8s 1920×1088 | 4.774 ms | 33.104 ms | 68.989 ms | 110.450 ms | 9.054 | 30.208 | 9.357 |
+| YOLOv8m 1920×1088 | 4.760 ms | 80.028 ms | 68.622 ms | 157.024 ms | 6.368 | 12.496 | 6.518 |
+| YOLOv8l 1920×1088 | 4.688 ms | 136.725 ms | 67.023 ms | 212.019 ms | 4.717 | 7.314 | 4.798 |
+| YOLOv8x 1920×1088 | 4.712 ms | 224.757 ms | 68.394 ms | 301.415 ms | 3.318 | 4.449 | 3.357 |
 
-| Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv8n-OIV7 640×640 | 2.533 ms | 5.133 ms | 13.485 ms | 21.151 ms | 47.279 | PASS |
-| YOLOv8s-OIV7 640×640 | 2.566 ms | 6.797 ms | 13.584 ms | 22.946 ms | 43.580 | PASS |
-| YOLOv8m-OIV7 640×640 | 2.625 ms | 16.367 ms | 14.333 ms | 33.325 ms | 30.007 | PASS |
-| YOLOv8l-OIV7 640×640 | 2.737 ms | 26.360 ms | 14.679 ms | 43.776 ms | 22.844 | PASS |
-| YOLOv8x-OIV7 640×640 | 2.935 ms | 41.703 ms | 14.608 ms | 59.247 ms | 16.879 | PASS |
+Each result is the average of 20 measured RGB frames after one complete-pipeline warmup. Engine construction and visualization are excluded. H2D, preprocessing, model, postprocessing, and D2H stage times use timing-enabled RPP runtime events on the execution stream. End-to-end time uses a Host monotonic clock and includes the single H2D, all RPP/OpenRT processing, the single compact D2H, host result parsing, and runtime submission overhead. `OpenRT model FPS` is calculated from model execution only. `Accelerator compute FPS` covers RPP preprocessing, model execution, and RPP postprocessing while excluding Host/Device boundary transfers and host work.
 
-### COCO 1280×1024 performance
-
-| Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv8n 1280×1024 | 4.515 ms | 12.473 ms | 6.101 ms | 23.088 ms | 43.313 | PASS |
-| YOLOv8s 1280×1024 | 4.481 ms | 22.504 ms | 6.486 ms | 33.471 ms | 29.876 | PASS |
-| YOLOv8m 1280×1024 | 4.596 ms | 53.078 ms | 6.806 ms | 64.480 ms | 15.509 | PASS |
-| YOLOv8l 1280×1024 | 4.453 ms | 82.287 ms | 6.583 ms | 93.323 ms | 10.716 | PASS |
-| YOLOv8x 1280×1024 | 4.560 ms | 137.005 ms | 6.773 ms | 148.337 ms | 6.741 | PASS |
-
-Each result is the average of 20 measured loops after one full-pipeline warmup. End-to-end latency is `preprocess + inference + postprocess`; model initialization and visualization are excluded. These measurements are reference results from the validated RPP environment and are not cross-platform performance guarantees.
-
-> **Note:** Revalidate performance on the target accelerator and software stack before capacity planning or deployment sizing.
+These values are reference measurements from the qualified RPP environment running SDK 1.6.12.1 with Perfetto file tracing disabled. Revalidate on the target accelerator, driver, firmware, and operating conditions before deployment sizing.
 
 ## Appendix: Export ONNX From a PT Model
 
@@ -356,11 +348,11 @@ Export a YOLOv8 **detection** model with the following contract:
 
 | Setting | Required value |
 |---|---|
-| Input | FP32 NCHW `[1,3,H,W]`; validated at 640×640 and 1280×1024 |
+| Input | FP32 NCHW `[1,3,H,W]`; validated at 640×640, 1280×1024, and 1920×1088 |
 | Output | FP32 `[1,4+classes,N]` or `[1,N,4+classes]` |
 | Batch size | `1` |
 | Input dimensions | Static |
-| ONNX opset | `17` for validated 640×640 models; `18` for validated 1280×1024 models |
+| ONNX opset | `18` for the qualified model matrix |
 | Graph simplification | Enabled |
 | Embedded NMS | Disabled; this application performs fused RPP NMS |
 
@@ -381,7 +373,7 @@ yolo export \
   format=onnx \
   imgsz=640 \
   batch=1 \
-  opset=17 \
+  opset=18 \
   dynamic=False \
   simplify=True \
   nms=False
@@ -414,9 +406,15 @@ print("ONNX check: PASS")
 PY
 ```
 
-For a standard COCO model, the expected output is `[1,84,8400]`: four pixel-space `xywh` box channels followed by 80 class-score channels. A custom model uses `[1,4+classes,8400]`. The application derives the class count from this output shape. COCO class names are displayed automatically; custom and OIV7 classes without a bundled label table are displayed as `class_<id>`.
+For a standard COCO model, the output contains four pixel-space `xywh` channels followed by 80 class-score channels. Ultralytics uses height followed by width for a two-value `imgsz`:
 
-For the validated 1280×1024 contract, export with `imgsz=1280,1024 opset=18`; the dimensions are height followed by width. Its standard COCO output is `[1,84,26880]`.
+| Display resolution (W×H) | Export argument | Input tensor | Output tensor |
+|---|---|---|---|
+| 640×640 | `imgsz=640` | `[1,3,640,640]` | `[1,84,8400]` |
+| 1280×1024 | `imgsz=1024,1280` | `[1,3,1024,1280]` | `[1,84,26880]` |
+| 1920×1088 | `imgsz=1088,1920` | `[1,3,1088,1920]` | `[1,84,42840]` |
+
+Custom-class detection heads use `[1,4+classes,N]`, but require separate release validation. COCO class names are displayed automatically.
 
 Run the exported model with:
 
@@ -717,10 +715,10 @@ build/bin/yolov8_yuv_frame_demo \
 
 ## 已知限制
 
-- 应用支持静态 FP32 YOLOv8 检测 binding；动态 shape 和非检测任务需要单独适配。
+- 发布资格验证范围仅覆盖[已验证模型](#已验证模型)中列出的静态 COCO80 检测合同；动态 shape、非检测任务、自定义类别 head 和未列出的分辨率需要单独验证。
 - 支持的输出 head 由 4 个像素坐标 `xywh` 通道和类别分数组成，不包含内嵌 NMS。
 - 仓库不分发、下载或校验 ONNX 模型文件。
-- 内置 COCO 标签；其他类别体系在未扩展匹配标签表时显示为 `class_<id>`。
+- BF16 推理可能使低置信度目标跨越当前 `0.25` 阈值。发布检查中所有验证规格均产生非空检测，但在声明与 FP32 ONNX Runtime 具备统计意义上的精度等价前，仍需完成数据集级 mAP 验证。
 - 文档中的性能数据为参考验证结果，请在目标硬件和软件栈上重新验证。
 
 ## 故障排查
@@ -733,49 +731,41 @@ build/bin/yolov8_yuv_frame_demo \
 
 ## 已验证模型
 
-应用已验证三组静态 FP32 检测契约。模型文件仅作为本地验证输入，不属于仓库或发布物。
+### SDK 1.6.12.1 在 1.6.12 分支的验证
 
-| 模型系列 | 输入 | 输出 | 类别数 | Opset | 状态 |
-|---|---|---|---:|---:|---|
-| YOLOv8n/s/m/l/x COCO | `[1,3,640,640]` | `[1,84,8400]` | 80 | 17 | PASS |
-| YOLOv8n/s/m/l/x OIV7 | `[1,3,640,640]` | `[1,605,8400]` | 601 | 17 | PASS |
-| YOLOv8n/s/m/l/x COCO | `[1,3,1280,1024]` | `[1,84,26880]` | 80 | 18 | PASS |
+应用已完成静态、简化 COCO80 YOLOv8n/s/m/l/x 检测模型在 640×640、1280×1024 和 1920×1088 下的资格验证。大分辨率规格会在最终集成检测输出前导出三路 regression 和三路 class 平面，在 RPP 上完成 DFL 解码，并使用工程内置 `opt_nms`。前后处理的规划 SRAM workspace 均不超过 22 MiB，每帧仅执行一次输入 H2D 和一次紧凑结果 D2H，且不会改写客户 ONNX 文件。
 
-验证内容包括 ONNX checker、OpenRT/RPP engine 构建、1 次完整 pipeline warmup、20 帧 RGB 正式测量、融合 RPP 后处理以及非空检测结果图片输出。1280×1024 系列还通过了 I420 YUV 应用冒烟测试。
+| 模型系列 | 输入 tensor | ONNX 输出 | RGB 验证 | I420 验证 | 状态 |
+|---|---|---|---|---|---|
+| YOLOv8n/s/m/l/x | `[1,3,640,640]` | `[1,84,8400]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果检查 | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1024,1280]` | `[1,84,26880]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果检查 | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1088,1920]` | `[1,84,42840]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果检查 | PASS |
 
-### COCO 640×640 性能
+15 个模型规格均完成 RGB 和 I420 推理，共 30/30 个 workload 组合成功运行。所有组合都产生非空检测和绘制结果，未发生 SRAM 或 Queue 错误。与 FP32 ONNX Runtime 对比时，少数低置信度目标在 `0.25` 阈值附近存在差异；保留的原始输出诊断表明差异产生于 BF16 推理阶段，早于 DFL 解码和 NMS。本版本接受上述单图检查作为功能交付门槛；如需声明统计意义上的精度等价，仍须完成数据集级 mAP 验证。
 
-| 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv8n 640×640 | 2.219 ms | 3.491 ms | 2.557 ms | 8.266 ms | 120.981 | PASS |
-| YOLOv8s 640×640 | 2.265 ms | 5.418 ms | 2.663 ms | 10.347 ms | 96.644 | PASS |
-| YOLOv8m 640×640 | 2.617 ms | 14.575 ms | 3.969 ms | 21.160 ms | 47.258 | PASS |
-| YOLOv8l 640×640 | 2.624 ms | 24.427 ms | 3.896 ms | 30.947 ms | 32.313 | PASS |
-| YOLOv8x 640×640 | 2.238 ms | 39.632 ms | 2.991 ms | 44.861 ms | 22.291 | PASS |
+#### SDK 1.6.12.1 RGB 性能
 
-### OIV7 640×640 性能
+| 模型 | 前处理 | 模型 | 后处理 | 端到端 | 端到端 FPS | OpenRT 模型 FPS | 加速计算 FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| YOLOv8n 640×640 | 1.173 ms | 3.312 ms | 7.711 ms | 15.380 ms | 65.020 | 301.919 | 81.994 |
+| YOLOv8s 640×640 | 1.162 ms | 5.286 ms | 7.863 ms | 17.373 ms | 57.560 | 189.183 | 69.876 |
+| YOLOv8m 640×640 | 1.178 ms | 13.949 ms | 9.292 ms | 27.689 ms | 36.115 | 71.690 | 40.952 |
+| YOLOv8l 640×640 | 1.174 ms | 24.043 ms | 9.731 ms | 38.282 ms | 26.122 | 41.592 | 28.614 |
+| YOLOv8x 640×640 | 1.159 ms | 39.604 ms | 8.540 ms | 52.518 ms | 19.041 | 25.250 | 20.283 |
+| YOLOv8n 1280×1024 | 3.134 ms | 9.401 ms | 49.878 ms | 65.843 ms | 15.188 | 106.368 | 16.022 |
+| YOLOv8s 1280×1024 | 3.227 ms | 22.381 ms | 49.344 ms | 78.502 ms | 12.739 | 44.680 | 13.342 |
+| YOLOv8m 1280×1024 | 3.158 ms | 49.591 ms | 50.173 ms | 106.387 ms | 9.400 | 20.165 | 9.716 |
+| YOLOv8l 1280×1024 | 3.121 ms | 81.077 ms | 49.540 ms | 137.026 ms | 7.298 | 12.334 | 7.477 |
+| YOLOv8x 1280×1024 | 3.135 ms | 133.606 ms | 50.119 ms | 190.141 ms | 5.259 | 7.485 | 5.352 |
+| YOLOv8n 1920×1088 | 4.728 ms | 18.433 ms | 68.095 ms | 94.866 ms | 10.541 | 54.250 | 10.958 |
+| YOLOv8s 1920×1088 | 4.774 ms | 33.104 ms | 68.989 ms | 110.450 ms | 9.054 | 30.208 | 9.357 |
+| YOLOv8m 1920×1088 | 4.760 ms | 80.028 ms | 68.622 ms | 157.024 ms | 6.368 | 12.496 | 6.518 |
+| YOLOv8l 1920×1088 | 4.688 ms | 136.725 ms | 67.023 ms | 212.019 ms | 4.717 | 7.314 | 4.798 |
+| YOLOv8x 1920×1088 | 4.712 ms | 224.757 ms | 68.394 ms | 301.415 ms | 3.318 | 4.449 | 3.357 |
 
-| 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv8n-OIV7 640×640 | 2.533 ms | 5.133 ms | 13.485 ms | 21.151 ms | 47.279 | PASS |
-| YOLOv8s-OIV7 640×640 | 2.566 ms | 6.797 ms | 13.584 ms | 22.946 ms | 43.580 | PASS |
-| YOLOv8m-OIV7 640×640 | 2.625 ms | 16.367 ms | 14.333 ms | 33.325 ms | 30.007 | PASS |
-| YOLOv8l-OIV7 640×640 | 2.737 ms | 26.360 ms | 14.679 ms | 43.776 ms | 22.844 | PASS |
-| YOLOv8x-OIV7 640×640 | 2.935 ms | 41.703 ms | 14.608 ms | 59.247 ms | 16.879 | PASS |
+每项结果均为完整 pipeline warmup 1 次后正式测量 20 帧 RGB 的平均值，不包含 engine 构建和可视化。H2D、前处理、模型、后处理和 D2H 阶段均使用执行流上的 RPP timing event 统计。端到端时间使用 Host 单调时钟，包含唯一的一次 H2D、全部 RPP/OpenRT 处理、唯一的一次紧凑 D2H、host 结果解析和 runtime 提交开销。`OpenRT 模型 FPS` 仅根据模型执行时间计算；`加速计算 FPS` 包含 RPP 前处理、模型执行和 RPP 后处理，不包含 Host/Device 边界传输及 host 工作。
 
-### COCO 1280×1024 性能
-
-| 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv8n 1280×1024 | 4.515 ms | 12.473 ms | 6.101 ms | 23.088 ms | 43.313 | PASS |
-| YOLOv8s 1280×1024 | 4.481 ms | 22.504 ms | 6.486 ms | 33.471 ms | 29.876 | PASS |
-| YOLOv8m 1280×1024 | 4.596 ms | 53.078 ms | 6.806 ms | 64.480 ms | 15.509 | PASS |
-| YOLOv8l 1280×1024 | 4.453 ms | 82.287 ms | 6.583 ms | 93.323 ms | 10.716 | PASS |
-| YOLOv8x 1280×1024 | 4.560 ms | 137.005 ms | 6.773 ms | 148.337 ms | 6.741 | PASS |
-
-每项结果均为完整 pipeline warmup 1 次后正式测量 20 次的平均值。端到端耗时为 `前处理 + 推理 + 后处理`，不包含模型初始化和可视化。这些数据是已验证 RPP 环境下的参考结果，不构成跨平台性能保证。
-
-> **说明：** 进行容量规划或部署规格评估前，请在目标加速卡和软件栈上重新验证性能。
+以上数据来自运行 SDK 1.6.12.1 且关闭 Perfetto 文件追踪的已验证 RPP 环境，仅作为性能参考。用于部署容量评估前，请在目标加速器、驱动、固件和实际运行条件下重新验证。
 
 ## 附录：从 PT 模型导出 ONNX
 
@@ -785,11 +775,11 @@ YOLOv8 **目标检测**模型必须按以下契约导出：
 
 | 配置项 | 必需值 |
 |---|---|
-| 输入 | FP32 NCHW `[1,3,H,W]`；已验证 640×640 和 1280×1024 |
+| 输入 | FP32 NCHW `[1,3,H,W]`；已验证 640×640、1280×1024 和 1920×1088 |
 | 输出 | FP32 `[1,4+类别数,N]` 或 `[1,N,4+类别数]` |
 | Batch size | `1` |
 | 输入维度 | 静态 |
-| ONNX opset | 已验证 640×640 模型使用 `17`；已验证 1280×1024 模型使用 `18` |
+| ONNX opset | 资格验证模型矩阵统一使用 `18` |
 | 图简化 | 启用 |
 | 内嵌 NMS | 禁用；本应用执行融合 RPP NMS |
 
@@ -810,7 +800,7 @@ yolo export \
   format=onnx \
   imgsz=640 \
   batch=1 \
-  opset=17 \
+  opset=18 \
   dynamic=False \
   simplify=True \
   nms=False
@@ -843,9 +833,15 @@ print("ONNX check: PASS")
 PY
 ```
 
-标准 COCO 模型的预期输出为 `[1,84,8400]`：前四个通道是像素坐标 `xywh` 检测框，随后是 80 个类别分数通道。自定义模型使用 `[1,4+类别数,8400]`。应用会从该输出 shape 自动推导类别数。COCO 模型会自动显示类别名称；未内置标签表的自定义模型和 OIV7 模型显示为 `class_<id>`。
+标准 COCO 模型的输出包含 4 个像素坐标 `xywh` 通道和 80 个类别分数通道。Ultralytics 的双值 `imgsz` 顺序为高、宽：
 
-已验证的 1280×1024 契约应使用 `imgsz=1280,1024 opset=18` 导出；尺寸顺序为高、宽。标准 COCO 输出为 `[1,84,26880]`。
+| 显示分辨率（宽×高） | 导出参数 | 输入 tensor | 输出 tensor |
+|---|---|---|---|
+| 640×640 | `imgsz=640` | `[1,3,640,640]` | `[1,84,8400]` |
+| 1280×1024 | `imgsz=1024,1280` | `[1,3,1024,1280]` | `[1,84,26880]` |
+| 1920×1088 | `imgsz=1088,1920` | `[1,3,1088,1920]` | `[1,84,42840]` |
+
+自定义类别检测 head 使用 `[1,4+类别数,N]`，但需要单独完成发布验证。COCO 类别名称会自动显示。
 
 使用以下命令运行导出的模型：
 

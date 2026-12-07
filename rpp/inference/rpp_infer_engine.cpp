@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <vector>
 
@@ -683,4 +685,126 @@ bool RppInferEngine::enqueueContext(rtStream_t stream)
 bool RppInferEngine::enqueue(rtStream_t stream)
 {
     return enqueueContext(stream);
+}
+
+bool RppInferEngine::dumpOutputBindings(const std::string& output_prefix,
+                                        rtStream_t stream) const
+{
+    if (output_prefix.empty() || stream == nullptr || engine_ptr_ == nullptr ||
+        buffer_ptr_ == nullptr || output_names_.empty()) {
+        return false;
+    }
+    const std::filesystem::path prefix(output_prefix);
+    if (prefix.has_parent_path()) {
+        std::error_code error;
+        std::filesystem::create_directories(prefix.parent_path(), error);
+        if (error) return false;
+    }
+    std::ofstream manifest(output_prefix + ".manifest.json",
+                           std::ios::out | std::ios::trunc);
+    if (!manifest) return false;
+    manifest << "{\n  \"debug_only\": true,\n  \"bindings\": [\n";
+    for (std::size_t output_index = 0; output_index < output_names_.size();
+         ++output_index) {
+        const std::string& name = output_names_[output_index];
+        const int binding_index = engine_ptr_->getBindingIndex(name.c_str());
+        if (binding_index < 0 || engine_ptr_->bindingIsInput(binding_index)) {
+            return false;
+        }
+        const infer1::Dims dimensions =
+            engine_ptr_->getBindingDimensions(binding_index);
+        const infer1::DataType data_type =
+            engine_ptr_->getBindingDataType(binding_index);
+        const std::size_t elements = samplesCommon::volume(dimensions);
+        const std::size_t bytes = elements * samplesCommon::getElementSize(data_type);
+        const void* device = buffer_ptr_->getDeviceBuffer(name);
+        if (device == nullptr || bytes == 0U) return false;
+
+        std::string safe_name = name;
+        for (char& character : safe_name) {
+            const bool valid = (character >= 'a' && character <= 'z') ||
+                (character >= 'A' && character <= 'Z') ||
+                (character >= '0' && character <= '9') ||
+                character == '_' || character == '-';
+            if (!valid) character = '_';
+        }
+        const std::string type_name = samplesCommon::data_type_to_string(data_type);
+        const std::string file_path = output_prefix + "." + safe_name +
+            (data_type == infer1::DataType::kBF ? ".bf16.bin" : ".fp32.bin");
+        void* host = nullptr;
+        if (rtHostAlloc(&host, bytes, 0U) != rtSuccess || host == nullptr) {
+            return false;
+        }
+        const bool copied =
+            rtMemcpyAsync(host, device, bytes, rtMemcpyDeviceToHost, stream) == rtSuccess &&
+            rtStreamSynchronize(stream) == rtSuccess;
+        if (!copied) {
+            rtFreeHost(host);
+            return false;
+        }
+        std::ofstream output(file_path, std::ios::binary | std::ios::trunc);
+        if (!output.write(static_cast<const char*>(host),
+                          static_cast<std::streamsize>(bytes))) {
+            rtFreeHost(host);
+            return false;
+        }
+        output.close();
+        rtFreeHost(host);
+
+        manifest << "    {\"name\": \"" << name << "\", \"dtype\": \""
+                 << type_name << "\", \"shape\": [";
+        for (int axis = 0; axis < dimensions.nbDims; ++axis) {
+            if (axis != 0) manifest << ", ";
+            manifest << dimensions.d[axis];
+        }
+        manifest << "], \"elements\": " << elements
+                 << ", \"bytes\": " << bytes
+                 << ", \"file\": \""
+                 << std::filesystem::path(file_path).filename().string() << "\"}"
+                 << (output_index + 1U == output_names_.size() ? "\n" : ",\n");
+        std::cout << "[DEBUG   ] Dumped inference binding " << name
+                  << " -> " << file_path << " (" << bytes << " bytes)\n";
+    }
+    manifest << "  ]\n}\n";
+    return static_cast<bool>(manifest);
+}
+
+bool RppInferEngine::dumpInputBinding(const std::string& output_prefix,
+                                      rtStream_t stream) const
+{
+    const auto& input_engine = staged_backbone_ ? backbone_engine_ptr_ : engine_ptr_;
+    const auto& input_buffers = staged_backbone_ ? backbone_buffer_ptr_ : buffer_ptr_;
+    if (output_prefix.empty() || stream == nullptr || input_engine == nullptr ||
+        input_buffers == nullptr || input_name_.empty()) {
+        return false;
+    }
+    const int binding_index = input_engine->getBindingIndex(input_name_.c_str());
+    if (binding_index < 0 || !input_engine->bindingIsInput(binding_index)) return false;
+    const infer1::Dims dimensions = input_engine->getBindingDimensions(binding_index);
+    const infer1::DataType data_type = input_engine->getBindingDataType(binding_index);
+    const std::size_t elements = samplesCommon::volume(dimensions);
+    const std::size_t bytes = elements * samplesCommon::getElementSize(data_type);
+    const void* device = input_buffers->getDeviceBuffer(input_name_);
+    if (device == nullptr || bytes == 0U) return false;
+
+    void* host = nullptr;
+    if (rtHostAlloc(&host, bytes, 0U) != rtSuccess || host == nullptr) return false;
+    const bool copied =
+        rtMemcpyAsync(host, device, bytes, rtMemcpyDeviceToHost, stream) == rtSuccess &&
+        rtStreamSynchronize(stream) == rtSuccess;
+    if (!copied) {
+        rtFreeHost(host);
+        return false;
+    }
+    const std::string file_path = output_prefix + ".model_input.fp32.bin";
+    std::ofstream output(file_path, std::ios::binary | std::ios::trunc);
+    const bool written = static_cast<bool>(
+        output.write(static_cast<const char*>(host),
+                     static_cast<std::streamsize>(bytes)));
+    output.close();
+    rtFreeHost(host);
+    if (!written) return false;
+    std::cout << "[DEBUG   ] Dumped model input " << input_name_
+              << " -> " << file_path << " (" << bytes << " bytes)\n";
+    return true;
 }

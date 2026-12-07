@@ -251,6 +251,12 @@ bool YoloV8Pipeline::runI420(const void* yuv_data,
                     times);
 }
 
+bool YoloV8Pipeline::dumpInferenceOutputs(const std::string& output_prefix) const
+{
+    return initialized_ && infer_engine_ != nullptr && pipeline_stream_ != nullptr &&
+        infer_engine_->dumpOutputBindings(output_prefix, pipeline_stream_);
+}
+
 /**
  * @brief Shared input path used by RGB and YUV demos to execute one full pipeline pass.
  */
@@ -323,6 +329,17 @@ bool YoloV8Pipeline::runInput(const void* data,
     local_times.preprocess_ms = preprocess_profile.total_ms;
     local_times.input_h2d_ms = preprocess_profile.host_to_device_ms;
     local_times.input_h2d_bytes = preprocess_profile.host_to_device_bytes;
+
+    // Capture preprocessing evidence before OpenRT can reuse the input binding.
+    // The dump runs once (normally during warmup) and remains disabled unless
+    // an explicit debug prefix was provided by the demo.
+    if (!options_.debug_dump_prefix.empty() && !debug_input_dumped_) {
+        if (!infer_engine_->dumpInputBinding(options_.debug_dump_prefix,
+                                             pipeline_stream_)) {
+            return false;
+        }
+        debug_input_dumped_ = true;
+    }
 
     if (rtEventRecord(inference_start_event_, pipeline_stream_) != rtSuccess) return false;
     {

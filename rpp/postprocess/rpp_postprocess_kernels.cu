@@ -100,6 +100,228 @@ __global__ void pack_yolov8_channel_major_kernel(
     row_major[row * (class_count + 4) + channel] = float_to_bf16(value);
 }
 
+__global__ void compact_candidate_flags_fp32_kernel(
+    const float* rows, int* flags, int row_count, int dimensions,
+    int class_count, float threshold)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int safe = rpp_min(index, row_count - 1);
+    const float* row = rows + safe * dimensions;
+    float best = row[4];
+    for (int class_id = 1; class_id < class_count; ++class_id) {
+        best = rpp_max(best, row[4 + class_id]);
+    }
+    rpp_storemask(flags + safe, static_cast<int>(best >= threshold),
+                  static_cast<short>(index < row_count));
+}
+
+__global__ void compact_candidate_flags_bf16_kernel(
+    const std::uint16_t* rows, int* flags, int row_count, int dimensions,
+    int class_count, float threshold)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int safe = rpp_min(index, row_count - 1);
+    const std::uint16_t* row = rows + safe * dimensions;
+    float best = bf16_to_float(row[4]);
+    for (int class_id = 1; class_id < class_count; ++class_id) {
+        best = rpp_max(best, bf16_to_float(row[4 + class_id]));
+    }
+    rpp_storemask(flags + safe, static_cast<int>(best >= threshold),
+                  static_cast<short>(index < row_count));
+}
+
+__global__ void compact_candidate_scan_kernel(
+    const int* input, int* output, int row_count, int offset)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int safe = rpp_min(index, row_count - 1);
+    const int previous = input[rpp_max(safe - offset, 0)];
+    const int value = input[safe] +
+        rpp_select(0, previous, static_cast<short>(safe >= offset));
+    rpp_storemask(output + safe, value,
+                  static_cast<short>(index < row_count));
+}
+
+__global__ void compact_candidate_zero_rows_kernel(
+    std::uint16_t* rows, int elements)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int safe = rpp_min(index, elements - 1);
+    rpp_storemask(rows + safe, static_cast<std::uint16_t>(0),
+                  static_cast<short>(index < elements));
+}
+
+__global__ void compact_candidate_zero_records_kernel(float* records, int elements)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int safe = rpp_min(index, elements - 1);
+    rpp_storemask(records + safe, 0.0F,
+                  static_cast<short>(index < elements));
+}
+
+__global__ void compact_candidate_scatter_rows_fp32_kernel(
+    const float* input, std::uint16_t* output, const int* prefix,
+    int row_count, int dimensions, int capacity, int candidate_stride)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int safe = rpp_min(index, row_count - 1);
+    const int count = prefix[safe];
+    const int previous = rpp_select(
+        0, prefix[rpp_max(safe - 1, 0)], static_cast<short>(safe > 0));
+    const int rank = rpp_max(count - 1, 0);
+    const int channel = blockIdx.y;
+    const short valid = static_cast<short>(
+        index < row_count && count > previous && rank < capacity);
+    rpp_storemask(output + rank * candidate_stride * dimensions + channel,
+                  float_to_bf16(input[safe * dimensions + channel]), valid);
+}
+
+__global__ void compact_candidate_scatter_rows_bf16_kernel(
+    const std::uint16_t* input, std::uint16_t* output, const int* prefix,
+    int row_count, int dimensions, int capacity, int candidate_stride)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int safe = rpp_min(index, row_count - 1);
+    const int count = prefix[safe];
+    const int previous = rpp_select(
+        0, prefix[rpp_max(safe - 1, 0)], static_cast<short>(safe > 0));
+    const int rank = rpp_max(count - 1, 0);
+    const int channel = blockIdx.y;
+    const short valid = static_cast<short>(
+        index < row_count && count > previous && rank < capacity);
+    rpp_storemask(output + rank * candidate_stride * dimensions + channel,
+                  input[safe * dimensions + channel], valid);
+}
+
+__global__ void compact_candidate_records_fp32_kernel(
+    const float* rows, float* records, const int* prefix,
+    int row_count, int dimensions, int class_count, int capacity,
+    int candidate_stride)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int safe = rpp_min(index, row_count - 1);
+    const int count = prefix[safe];
+    const int previous = rpp_select(
+        0, prefix[rpp_max(safe - 1, 0)], static_cast<short>(safe > 0));
+    const int rank = rpp_max(count - 1, 0);
+    const short valid = static_cast<short>(
+        index < row_count && count > previous && rank < capacity);
+    const float* row = rows + safe * dimensions;
+    float best_score = row[4];
+    int best_class = 0;
+    for (int class_id = 1; class_id < class_count; ++class_id) {
+        const float score = row[4 + class_id];
+        const short better = static_cast<short>(score > best_score);
+        best_score = rpp_select(best_score, score, better);
+        best_class = rpp_select(best_class, class_id, better);
+    }
+    float* target = records + rank * candidate_stride * 6;
+    for (int axis = 0; axis < 4; ++axis) {
+        rpp_storemask(target + axis, row[axis], valid);
+    }
+    rpp_storemask(target + 4, best_score, valid);
+    rpp_storemask(target + 5, static_cast<float>(best_class), valid);
+}
+
+__global__ void compact_candidate_records_bf16_kernel(
+    const std::uint16_t* rows, const float* boxes, float* records,
+    const int* prefix, int row_count, int dimensions, int class_count,
+    int capacity, int candidate_stride)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int safe = rpp_min(index, row_count - 1);
+    const int count = prefix[safe];
+    const int previous = rpp_select(
+        0, prefix[rpp_max(safe - 1, 0)], static_cast<short>(safe > 0));
+    const int rank = rpp_max(count - 1, 0);
+    const short valid = static_cast<short>(
+        index < row_count && count > previous && rank < capacity);
+    const std::uint16_t* row = rows + safe * dimensions;
+    float best_score = bf16_to_float(row[4]);
+    int best_class = 0;
+    for (int class_id = 1; class_id < class_count; ++class_id) {
+        const float score = bf16_to_float(row[4 + class_id]);
+        const short better = static_cast<short>(score > best_score);
+        best_score = rpp_select(best_score, score, better);
+        best_class = rpp_select(best_class, class_id, better);
+    }
+    float* target = records + rank * candidate_stride * 6;
+    for (int axis = 0; axis < 4; ++axis) {
+        rpp_storemask(target + axis, boxes[safe * 4 + axis], valid);
+    }
+    rpp_storemask(target + 4, best_score, valid);
+    rpp_storemask(target + 5, static_cast<float>(best_class), valid);
+}
+
+__global__ void compact_candidate_total_kernel(
+    const int* prefix, std::uint32_t* total, int row_count)
+{
+    total[0] = static_cast<std::uint32_t>(prefix[row_count - 1]);
+}
+
+__global__ void restore_yolov8_compacted_selected_kernel(
+    const std::uint16_t* selected_indices,
+    const std::uint32_t* selected_count,
+    const float* candidate_records,
+    const std::uint32_t* candidate_total,
+    std::uint32_t* compact_header,
+    float* compact_records,
+    int candidate_row_capacity,
+    int candidate_capacity,
+    int output_capacity,
+    float letterbox_scale,
+    float letterbox_pad_x,
+    float letterbox_pad_y,
+    int source_width,
+    int source_height)
+{
+    const int index = threadIdx.x;
+    const short within_capacity = static_cast<short>(candidate_total[0] <=
+        static_cast<std::uint32_t>(candidate_capacity));
+    const int bounded_count = rpp_min(
+        static_cast<int>(selected_count[0]), output_capacity);
+    const int count = rpp_select(0, bounded_count, within_capacity);
+    compact_header[0] = static_cast<std::uint32_t>(count);
+    compact_header[1] = candidate_total[0];
+    const short active = static_cast<short>(index < count);
+    const int safe_index = rpp_select(0, index, active);
+    const int row_index = static_cast<int>(selected_indices[safe_index * 2 + 1]);
+    const short valid_row = static_cast<short>(
+        (row_index >= 0) & (row_index < candidate_row_capacity));
+    const int safe_row = rpp_min(rpp_max(row_index, 0), candidate_row_capacity - 1);
+    const float* source = candidate_records + safe_row * 6;
+    float* target = compact_records + index * 6;
+    const float safe_scale = rpp_max(letterbox_scale, 1.0e-12F);
+    const float center_x = source[0];
+    const float center_y = source[1];
+    const float width = source[2];
+    const float height = source[3];
+    const float max_x = static_cast<float>(rpp_max(source_width - 1, 0));
+    const float max_y = static_cast<float>(rpp_max(source_height - 1, 0));
+    float left = (center_x - width * 0.5F - letterbox_pad_x) / safe_scale;
+    float top = (center_y - height * 0.5F - letterbox_pad_y) / safe_scale;
+    float right = (center_x + width * 0.5F - letterbox_pad_x) / safe_scale;
+    float bottom = (center_y + height * 0.5F - letterbox_pad_y) / safe_scale;
+    left = rpp_min(rpp_max(left, 0.0F), max_x);
+    top = rpp_min(rpp_max(top, 0.0F), max_y);
+    right = rpp_min(rpp_max(right, 0.0F), max_x);
+    bottom = rpp_min(rpp_max(bottom, 0.0F), max_y);
+    constexpr float kPositiveTruncationGuard = 1.0e-4F;
+    const int x0 = static_cast<int>(left + kPositiveTruncationGuard);
+    const int y0 = static_cast<int>(top + kPositiveTruncationGuard);
+    const int x1 = static_cast<int>(right + kPositiveTruncationGuard);
+    const int y1 = static_cast<int>(bottom + kPositiveTruncationGuard);
+    const short valid = static_cast<short>(
+        active & valid_row & (x1 > x0) & (y1 > y0) &
+        (width > 0.0F) & (height > 0.0F) & (source[4] >= 0.0F));
+    target[0] = rpp_select(0.0F, static_cast<float>(x0), valid);
+    target[1] = rpp_select(0.0F, static_cast<float>(y0), valid);
+    target[2] = rpp_select(0.0F, static_cast<float>(x1 - x0), valid);
+    target[3] = rpp_select(0.0F, static_cast<float>(y1 - y0), valid);
+    target[4] = rpp_select(-1.0F, source[4], valid);
+    target[5] = rpp_select(-1.0F, source[5], valid);
+}
+
 __global__ void restore_yolov8_selected_fp32_boxes_kernel(
     const float* selected_detections,
     const std::uint16_t* selected_indices,
@@ -368,6 +590,91 @@ void launch_pack_yolov8_channel_major(rtStream_t stream,
         static_cast<std::uint16_t*>(row_major_sram), rows, class_count);
 }
 
+void launch_compact_yolov8_candidates(rtStream_t stream,
+                                      const void* rows_sram,
+                                      const void* boxes_fp32_sram,
+                                      void* candidate_rows_sram,
+                                      void* candidate_records_sram,
+                                      void* flags_ping_sram,
+                                      void* flags_pong_sram,
+                                      void* candidate_total_sram,
+                                      int rows,
+                                      int dimensions,
+                                      int class_count,
+                                      bool input_is_fp32,
+                                      float score_threshold,
+                                      int candidate_row_capacity,
+                                      int candidate_capacity,
+                                      int candidate_stride)
+{
+    dim3 block = {0};
+    dim3 grid = {0};
+    block.x = 256;
+    block.y = block.z = 1;
+    grid.x = (rows + static_cast<int>(block.x) - 1) /
+        static_cast<int>(block.x);
+    grid.y = grid.z = 1;
+    auto* ping = static_cast<int*>(flags_ping_sram);
+    auto* pong = static_cast<int*>(flags_pong_sram);
+    if (input_is_fp32) {
+        compact_candidate_flags_fp32_kernel<<<grid, block, 0, stream>>>(
+            static_cast<const float*>(rows_sram), ping, rows, dimensions,
+            class_count, score_threshold);
+    } else {
+        compact_candidate_flags_bf16_kernel<<<grid, block, 0, stream>>>(
+            static_cast<const std::uint16_t*>(rows_sram), ping, rows, dimensions,
+            class_count, score_threshold);
+    }
+    for (int offset = 1; offset < rows; offset *= 2) {
+        compact_candidate_scan_kernel<<<grid, block, 0, stream>>>(
+            ping, pong, rows, offset);
+        int* temporary = ping;
+        ping = pong;
+        pong = temporary;
+    }
+
+    const int candidate_row_elements = candidate_row_capacity * dimensions;
+    grid.x = (candidate_row_elements + static_cast<int>(block.x) - 1) /
+        static_cast<int>(block.x);
+    compact_candidate_zero_rows_kernel<<<grid, block, 0, stream>>>(
+        static_cast<std::uint16_t*>(candidate_rows_sram), candidate_row_elements);
+    const int candidate_record_elements = candidate_row_capacity * 6;
+    grid.x = (candidate_record_elements + static_cast<int>(block.x) - 1) /
+        static_cast<int>(block.x);
+    compact_candidate_zero_records_kernel<<<grid, block, 0, stream>>>(
+        static_cast<float*>(candidate_records_sram), candidate_record_elements);
+
+    grid.x = (rows + static_cast<int>(block.x) - 1) /
+        static_cast<int>(block.x);
+    grid.y = dimensions;
+    if (input_is_fp32) {
+        compact_candidate_scatter_rows_fp32_kernel<<<grid, block, 0, stream>>>(
+            static_cast<const float*>(rows_sram),
+            static_cast<std::uint16_t*>(candidate_rows_sram), ping,
+            rows, dimensions, candidate_capacity, candidate_stride);
+    } else {
+        compact_candidate_scatter_rows_bf16_kernel<<<grid, block, 0, stream>>>(
+            static_cast<const std::uint16_t*>(rows_sram),
+            static_cast<std::uint16_t*>(candidate_rows_sram), ping,
+            rows, dimensions, candidate_capacity, candidate_stride);
+    }
+    grid.y = 1;
+    if (input_is_fp32) {
+        compact_candidate_records_fp32_kernel<<<grid, block, 0, stream>>>(
+            static_cast<const float*>(rows_sram),
+            static_cast<float*>(candidate_records_sram), ping,
+            rows, dimensions, class_count, candidate_capacity, candidate_stride);
+    } else {
+        compact_candidate_records_bf16_kernel<<<grid, block, 0, stream>>>(
+            static_cast<const std::uint16_t*>(rows_sram),
+            static_cast<const float*>(boxes_fp32_sram),
+            static_cast<float*>(candidate_records_sram), ping,
+            rows, dimensions, class_count, candidate_capacity, candidate_stride);
+    }
+    compact_candidate_total_kernel<<<1, 1, 0, stream>>>(
+        ping, static_cast<std::uint32_t*>(candidate_total_sram), rows);
+}
+
 void launch_restore_yolov8_selected(rtStream_t stream,
                                     const void* selected_detections_sram,
                                     const void* selected_count_sram,
@@ -385,6 +692,35 @@ void launch_restore_yolov8_selected(rtStream_t stream,
         static_cast<const float*>(selected_detections_sram),
         static_cast<const std::uint32_t*>(selected_count_sram),
         compact_count, compact_records, output_capacity,
+        letterbox_scale, letterbox_pad_x, letterbox_pad_y,
+        source_width, source_height);
+}
+
+void launch_restore_yolov8_compacted_selected(
+    rtStream_t stream,
+    const void* selected_indices_sram,
+    const void* selected_count_sram,
+    const void* candidate_records_sram,
+    const void* candidate_total_sram,
+    void* compact_sram,
+    int candidate_row_capacity,
+    int candidate_capacity,
+    int output_capacity,
+    float letterbox_scale,
+    float letterbox_pad_x,
+    float letterbox_pad_y,
+    int source_width,
+    int source_height)
+{
+    auto* compact_header = static_cast<std::uint32_t*>(compact_sram);
+    auto* compact_records = reinterpret_cast<float*>(compact_header + 2);
+    restore_yolov8_compacted_selected_kernel<<<1, output_capacity, 0, stream>>>(
+        static_cast<const std::uint16_t*>(selected_indices_sram),
+        static_cast<const std::uint32_t*>(selected_count_sram),
+        static_cast<const float*>(candidate_records_sram),
+        static_cast<const std::uint32_t*>(candidate_total_sram),
+        compact_header, compact_records, candidate_row_capacity,
+        candidate_capacity, output_capacity,
         letterbox_scale, letterbox_pad_x, letterbox_pad_y,
         source_width, source_height);
 }

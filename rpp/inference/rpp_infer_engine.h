@@ -75,6 +75,18 @@ public:
      */
     bool enqueue(rtStream_t stream);
 
+    /**
+     * @brief Copy inference output bindings to binary files for offline validation.
+     *
+     * This debug-only path is never called by the default inference pipeline and
+     * its additional D2H copies must not be included in product performance data.
+     */
+    bool dumpOutputBindings(const std::string& output_prefix,
+                            rtStream_t stream) const;
+    /** @brief Copy the model input binding for preprocessing diagnostics. */
+    bool dumpInputBinding(const std::string& output_prefix,
+                          rtStream_t stream) const;
+
 private:
     /** @brief Create execution state once and retain it for all submitted frames. */
     bool ensureExecutionContext();

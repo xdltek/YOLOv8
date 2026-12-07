@@ -48,8 +48,15 @@ __global__ void letterbox_resize_norm_i420_kernel(const unsigned char* y_base,
         sample_y = rpp_min(rpp_max(rel_y, 0), resized_height - 1);
     }
 
-    int sx = static_cast<int>((static_cast<float>(sample_x) + 0.5f) * scale_x);
-    int sy = static_cast<int>((static_cast<float>(sample_y) + 0.5f) * scale_y);
+    // Keep the fast floating-point center mapping, with a small positive guard
+    // for exact half-pixel boundaries. Without the guard the target compiler
+    // rounded the I420 Y coordinate for 1280x720 -> 640x360 just below the
+    // integer boundary, selecting row 2*y instead of the intended 2*y+1.
+    constexpr float kCenterBoundaryGuard = 1.0e-4f;
+    int sx = static_cast<int>((static_cast<float>(sample_x) + 0.5f) * scale_x +
+                              kCenterBoundaryGuard);
+    int sy = static_cast<int>((static_cast<float>(sample_y) + 0.5f) * scale_y +
+                              kCenterBoundaryGuard);
     sx = rpp_min(rpp_max(sx, 0), input_width - 1);
     sy = rpp_min(rpp_max(sy, 0), input_height - 1);
 

@@ -92,6 +92,9 @@ int main(int argc, char** argv)
     program.add_argument("--detections-json")
             .default_value(std::string())
             .help("optional path for machine-readable final detections.");
+    program.add_argument("--dump-inference-prefix")
+            .default_value(std::string())
+            .help("debug-only prefix for raw inference bindings and manifest.");
     program.add_argument("-l", "--loop")
             .default_value(1)
             .help("measured full-pipeline loop count after one warmup pass.")
@@ -120,6 +123,11 @@ int main(int argc, char** argv)
     std::string output_path = expand_user_path(program.get<std::string>("--output"));
     std::string detections_json = program.get<std::string>("--detections-json");
     if (!detections_json.empty()) detections_json = expand_user_path(detections_json);
+    std::string dump_inference_prefix =
+        program.get<std::string>("--dump-inference-prefix");
+    if (!dump_inference_prefix.empty()) {
+        dump_inference_prefix = expand_user_path(dump_inference_prefix);
+    }
     int yuv_width = program.get<int>("--yuv-width");
     int yuv_height = program.get<int>("--yuv-height");
     int repeat_count = program.get<int>("--loop");
@@ -171,6 +179,7 @@ int main(int argc, char** argv)
     // Step 7: initialize the reusable YOLOv8 pipeline around the requested model.
     YoloV8PipelineOptions pipeline_options;
     pipeline_options.model_path = model_path;
+    pipeline_options.debug_dump_prefix = dump_inference_prefix;
     pipeline_options.inference_count = 1;
 
     YoloV8Pipeline pipeline;
@@ -227,6 +236,12 @@ int main(int argc, char** argv)
     }
     if (!detections_json.empty() && !save_detection_json(detections_json, output)) {
         std::cerr << "Failed to save detection JSON: " << detections_json << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (!dump_inference_prefix.empty() &&
+        !pipeline.dumpInferenceOutputs(dump_inference_prefix)) {
+        std::cerr << "Failed to dump inference outputs: "
+                  << dump_inference_prefix << std::endl;
         return EXIT_FAILURE;
     }
 

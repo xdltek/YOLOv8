@@ -25,6 +25,7 @@ class YoloV8Postprocessor;
 struct YoloV8PipelineOptions
 {
     std::string model_path;
+    std::string debug_dump_prefix;
     int inference_count = 1;
     YoloV8Config config;
 };
@@ -114,6 +115,14 @@ public:
      */
     const YoloV8Config& runtimeConfig() const { return config_; }
 
+    /**
+     * @brief Dump the last inference outputs for offline numerical diagnosis.
+     *
+     * The default path never calls this method. Enabling it adds debug D2H
+     * transfers after measured inference and is excluded from E2E timing.
+     */
+    bool dumpInferenceOutputs(const std::string& output_prefix) const;
+
 private:
     /**
      * @brief Run one generic input descriptor through preprocessing, inference, and postprocessing.
@@ -147,6 +156,7 @@ private:
     int preprocessor_width_ = 0;
     int preprocessor_height_ = 0;
     bool initialized_ = false;
+    bool debug_input_dumped_ = false;
     rtStream_t pipeline_stream_ = nullptr;
     rtEvent_t inference_start_event_ = nullptr;
     rtEvent_t inference_end_event_ = nullptr;
