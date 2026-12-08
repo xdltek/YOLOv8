@@ -12,7 +12,8 @@ This module prepares YOLOv8 model input tensors on RPP.
 - Copy Host input once into device DDR through a reusable pinned staging buffer.
 - Compute YOLO letterbox scale and padding.
 - Initialize only the actual top/bottom/left/right padding bands in SRAM.
-- Convert input format, resize, and normalize into FP32 NCHW model layout.
+- Convert, resize, and normalize into the engine's FP32 or BF16 NCHW input buffer.
+- Share I420 sampling and color conversion across the three output planes. Use row bands and pitched copies when the full tensor exceeds the SRAM budget.
 - Reuse runtime and SRAM workspaces across frames.
 - Report H2D and preprocessing timings.
 
@@ -52,7 +53,8 @@ Reuse this module for static FP32 NCHW inputs that require YOLO letterbox and `[
 - 通过可复用的页锁定 Host 中转 buffer，将输入一次复制到 device DDR。
 - 计算 YOLO letterbox 缩放比例和 padding。
 - 在 SRAM 中仅初始化实际 top/bottom/left/right padding 区域。
-- 完成格式转换、resize、归一化，并写入 FP32 NCHW 模型输入布局。
+- 完成格式转换、resize 和归一化，并写入引擎的 FP32 或 BF16 NCHW 输入缓冲区。
+- I420 的三个输出平面共用取样和颜色转换。完整张量超出 SRAM 预算时按行分块，通过带步长的拷贝写回。
 - 跨帧复用 runtime 和 SRAM workspace。
 - 上报 H2D 和前处理耗时。
 

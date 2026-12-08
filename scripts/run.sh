@@ -25,6 +25,7 @@ Options:
   -l, --loop COUNT      Measured loop count. Default: 1
       --yuv-width N     I420 width for the YUV workload. Default: 1280
       --yuv-height N    I420 height for the YUV workload. Default: 720
+      --bf16-input      Use a BF16 model input binding.
   -h, --help            Show this help message.
 EOF
 }
@@ -119,6 +120,7 @@ EOF
     echo "${CYAN}[START   ]${RESET} Launching accelerated inference pipeline"
     # Some SDK build helpers emit transient files in the process working
     # directory. Keep those files inside the selected build tree.
+    if [[ "${bf16_input}" == 1 ]]; then args+=(--bf16-input); fi
     (cd "${build_dir}" && "${bin}" "${args[@]}")
 }
 
@@ -130,6 +132,7 @@ build_dir="build"
 loop_count="1"
 yuv_width="1280"
 yuv_height="720"
+bf16_input=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -164,6 +167,10 @@ while [[ $# -gt 0 ]]; do
         --yuv-height)
             yuv_height="$2"
             shift 2
+            ;;
+        --bf16-input)
+            bf16_input=1
+            shift
             ;;
         -h|--help)
             show_help

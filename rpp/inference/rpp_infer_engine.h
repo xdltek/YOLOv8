@@ -22,8 +22,8 @@ public:
      * @brief Store the ONNX path used during runtime engine initialization.
      * @param onnx_path Path to a YOLO-compatible ONNX model file.
      */
-    explicit RppInferEngine(const std::string& onnx_path)
-        : onnx_model_path_(onnx_path) {}
+    explicit RppInferEngine(const std::string& onnx_path, bool use_bf16_input = false)
+        : onnx_model_path_(onnx_path), use_bf16_input_(use_bf16_input) {}
     ~RppInferEngine();
 
     /**
@@ -118,6 +118,7 @@ private:
     int input_height_ = 0;
     size_t output_tensor_size_ = 0;
     std::string onnx_model_path_;
+    bool use_bf16_input_;
 
     std::string input_name_;
     std::string output_name_;

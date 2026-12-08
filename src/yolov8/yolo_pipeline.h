@@ -28,6 +28,7 @@ struct YoloV8PipelineOptions
     std::string debug_dump_prefix;
     int inference_count = 1;
     YoloV8Config config;
+    bool use_bf16_input = false;
 };
 
 /**

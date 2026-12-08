@@ -92,6 +92,7 @@ set_target_properties(perf_trace PROPERTIES
 add_library(rpp_yolo_preprocess SHARED
     ${ROOT_DIRECTORY}/rpp/preprocess/rpp_yolo_preprocessor.cpp
     ${ROOT_DIRECTORY}/rpp/preprocess/rpp_preprocess_kernels.cu
+    ${ROOT_DIRECTORY}/rpp/preprocess/rpp_i420_tile_kernels.cu
 )
 target_include_directories(rpp_yolo_preprocess PUBLIC
     ${RPP_PREPROCESS_INCLUDE_DIR}

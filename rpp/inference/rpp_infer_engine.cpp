@@ -132,6 +132,19 @@ bool RppInferEngine::init()
         std::cerr << "OpenRT could not import the ONNX model: " << error.what() << std::endl;
         return false;
     }
+    const auto configure_input = [this](infer1::INetworkDefinition& definition) {
+        if (!use_bf16_input_) return true;
+        if (definition.getNbInputs() != 1 ||
+            definition.getInput(0)->getType() != infer1::DataType::kFLOAT) {
+            std::cerr << "BF16 input mode requires one FP32 image input in the ONNX model."
+                      << std::endl;
+            return false;
+        }
+        auto* input = definition.getInput(0);
+        input->setType(infer1::DataType::kBF);
+        input->setAllowedFormats(1U << static_cast<unsigned>(infer1::TensorFormat::kLINEAR));
+        return true;
+    };
 
     // Keep the original ONNX as the only model artifact. Match the validated
     // YOLOv5u flow: the 640-resolution output stays normalized as one row-major tensor,
@@ -248,6 +261,14 @@ bool RppInferEngine::init()
                   << ", boundary=" << boundary_tensor_names.back()
                   << ", budget=22 MiB" << std::endl;
     }
+    // On SDK 1.6.12.1, changing the input binding can change the compiled
+    // execution of the extended, three-stage backbone. Keep its FP32 input.
+    if (use_bf16_input_ && stage_early_backbone && boundary_tensor_names.size() > 1U) {
+        use_bf16_input_ = false;
+        std::cout << "[ENGINE  ] Using a linear FP32 input for the three-engine SRAM plan."
+                  << std::endl;
+    }
+
     // Large static profiles expose the complete DAG frontier as bounded linear
     // BF16 device bindings. The parts are joined with same-stream Device-to-Device
     // copies in DDR, so the downstream stage sees every original tensor shape
@@ -344,6 +365,7 @@ bool RppInferEngine::init()
             std::cerr << "Unable to create the YOLOv8 backbone stage." << std::endl;
             return false;
         }
+        if (!configure_input(*backbone_network)) return false;
         backbone_network->unmarkOutput(*backbone_network->getOutput(0));
         // The first engine ends at the earliest complete frontier. A wider
         // profile may add a middle engine below; asking this engine to compute
@@ -655,6 +677,7 @@ bool RppInferEngine::init()
     builder->setMaxBatchSize(1);
     config->setMaxWorkspaceSize((size_t)1_GiB);
     config->setFlag(BuilderFlag::kBF16);
+    if (!staged_backbone_ && !configure_input(*network)) return false;
 
     engine_ptr_ = std::shared_ptr<infer1::IEngine>(builder->buildEngineWithConfig(*network, *config));
     if (!engine_ptr_) {
@@ -886,6 +909,16 @@ bool RppInferEngine::init()
             middle_buffer_ptr_->getDeviceBindings()[
                 static_cast<std::size_t>(middle_input_index)] =
                 stage_combined_buffer_;
+        }
+    }
+    if (use_bf16_input_) {
+        const auto& input_engine = staged_backbone_ ? backbone_engine_ptr_ : engine_ptr_;
+        const int binding = input_engine->getBindingIndex(input_name_.c_str());
+        if (binding < 0 || input_data_type_ != infer1::DataType::kBF ||
+            input_engine->getBindingFormat(binding) != infer1::TensorFormat::kLINEAR) {
+            std::cerr << "OpenRT did not build the requested linear BF16 input binding."
+                      << std::endl;
+            return false;
         }
     }
     return !input_name_.empty();
@@ -1126,7 +1159,8 @@ bool RppInferEngine::dumpInputBinding(const std::string& output_prefix,
         rtFreeHost(host);
         return false;
     }
-    const std::string file_path = output_prefix + ".model_input.fp32.bin";
+    const std::string file_path = output_prefix + ".model_input" +
+        (data_type == infer1::DataType::kBF ? ".bf16.bin" : ".fp32.bin");
     std::ofstream output(file_path, std::ios::binary | std::ios::trunc);
     const bool written = static_cast<bool>(
         output.write(static_cast<const char*>(host),

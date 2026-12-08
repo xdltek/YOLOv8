@@ -27,9 +27,10 @@ bool update_config_from_model(const RppInferEngine& infer_engine, YoloV8Config& 
     const bool valid_output_type = infer_engine.hasPlanarDflOutput()
         ? infer_engine.getOutputDataType() == infer1::DataType::kBF
         : infer_engine.getOutputDataType() == infer1::DataType::kFLOAT;
-    if (infer_engine.getInputDataType() != infer1::DataType::kFLOAT ||
+    const auto input_type = infer_engine.getInputDataType();
+    if ((input_type != infer1::DataType::kFLOAT && input_type != infer1::DataType::kBF) ||
         !valid_output_type) {
-        std::cerr << "YOLOv8 requires an FP32 input, FP32 integrated rows, or "
+        std::cerr << "YOLOv8 requires FP32 or BF16 input, with FP32 integrated rows or "
                      "BF16 planar DFL bindings."
                   << std::endl;
         return false;
@@ -134,7 +135,7 @@ bool YoloV8Pipeline::init(const YoloV8PipelineOptions& options, const std::vecto
     }
 
     // Build the model engine first so input/output dimensions can drive downstream modules.
-    infer_engine_ = std::make_unique<RppInferEngine>(options.model_path);
+    infer_engine_ = std::make_unique<RppInferEngine>(options.model_path, options.use_bf16_input);
     if (!infer_engine_->init()) {
         std::cerr << "Failed to initialize RPP inference engine." << std::endl;
         return false;
@@ -194,7 +195,8 @@ bool YoloV8Pipeline::ensurePreprocessor(int width, int height)
 
     PERF_SCOPE_CATE("yolov8_pipeline_init_preprocess", "preprocess");
     preprocessor_ = std::make_unique<RppYoloPreprocessor>();
-    if (!preprocessor_->init(width, height, config_.input_width, config_.input_height)) {
+    if (!preprocessor_->init(width, height, config_.input_width, config_.input_height,
+                             infer_engine_->getInputDataType() == infer1::DataType::kBF)) {
         preprocessor_.reset();
         return false;
     }

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <iostream>
 
@@ -97,7 +98,8 @@ void RppYoloPreprocessor::releaseSramBuffers()
 /**
  * @brief Store preprocessing limits and model input dimensions.
  */
-bool RppYoloPreprocessor::init(int max_input_width, int max_input_height, int model_width, int model_height)
+bool RppYoloPreprocessor::init(int max_input_width, int max_input_height, int model_width, int model_height,
+                              bool bf16_output)
 {
     // Store shape limits up front so each run can validate input cheaply.
     if (max_input_width <= 0 || max_input_height <= 0 || model_width <= 0 || model_height <= 0) {
@@ -109,6 +111,7 @@ bool RppYoloPreprocessor::init(int max_input_width, int max_input_height, int mo
     max_input_height_ = max_input_height;
     model_width_ = model_width;
     model_height_ = model_height;
+    bf16_output_ = bf16_output;
     if (run_stream_ == nullptr && !check_rt(rtStreamCreate(&run_stream_), "rtStreamCreate preprocess")) {
         return false;
     }
@@ -162,19 +165,33 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
 
     // Allocate SRAM workspace once and reuse it across independent preprocessing calls.
     size_t input_bytes = rpp_preprocess_input_bytes(input.format, input.width, input.height);
-    const size_t model_plane_bytes = static_cast<size_t>(model_width_) *
-                                     static_cast<size_t>(model_height_) *
-                                     sizeof(float);
+    const size_t element_bytes = bf16_output_ ? sizeof(std::uint16_t) : sizeof(float);
+    const size_t row_bytes = static_cast<size_t>(model_width_) * element_bytes;
+    const size_t model_plane_bytes = row_bytes * static_cast<size_t>(model_height_);
     const size_t model_input_bytes = model_plane_bytes * 3U;
     const bool partition_by_channel =
         input_bytes + model_input_bytes > kSafeSramBudgetBytes;
-    const size_t output_workspace_bytes = partition_by_channel
-        ? model_plane_bytes : model_input_bytes;
+    int tile_rows = 0;
+    if (input.format == PreprocessInputFormat::YUV_I420 && model_width_ >= 64 &&
+        model_width_ <= 8191 && row_bytes % 64U == 0 && input_bytes < kSafeSramBudgetBytes) {
+        const size_t available = kSafeSramBudgetBytes - input_bytes;
+        tile_rows = static_cast<int>(std::min(static_cast<size_t>(model_height_),
+                                              available / (3U * row_bytes)));
+        if (tile_rows > 2 && tile_rows < model_height_) tile_rows -= tile_rows % 2;
+    }
+    const size_t output_workspace_bytes = tile_rows > 0 ? 3U * row_bytes * tile_rows :
+        (partition_by_channel ? model_plane_bytes : model_input_bytes);
     if (input_bytes + output_workspace_bytes > kSafeSramBudgetBytes) {
         std::cerr << "Preprocessing cannot fit the source and one output plane in the "
                      "22 MiB SRAM safety budget."
                   << std::endl;
         return false;
+    }
+    // A changed frame geometry can need more source storage and less tile
+    // storage. Bound the pair even when one of the existing buffers still fits.
+    if (std::max(input_bytes, input_sram_capacity_) +
+        std::max(output_workspace_bytes, model_input_sram_capacity_) > kSafeSramBudgetBytes) {
+        releaseSramBuffers();
     }
     if (!ensureSramBuffer(&input_sram_, &input_sram_capacity_, input_bytes)) {
         return false;
@@ -215,10 +232,13 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
                           output_workspace_bytes)) {
         return false;
     }
-    const int current_partition_mode = partition_by_channel ? 1 : 0;
+    const bool tiled_i420 = tile_rows > 0 && tile_rows < model_height_;
+    const bool channel_partitioned = tile_rows == 0 && partition_by_channel;
+    const int current_partition_mode = tiled_i420 ? 2 : (channel_partitioned ? 1 : 0);
     if (last_partition_mode_ != current_partition_mode) {
         std::cout << "[PREPROC ] SRAM plan: "
-                  << (partition_by_channel ? "channel-partitioned" : "full-tensor")
+                  << (tiled_i420 ? "row-tiled I420" :
+                      (channel_partitioned ? "channel-partitioned" : "full-tensor"))
                   << ", source=" << input_bytes
                   << " bytes, output workspace=" << output_workspace_bytes
                   << " bytes" << std::endl;
@@ -244,31 +264,39 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
     }
 
     const auto launch_channel = [&](int output_channel) {
-        if (input.format == PreprocessInputFormat::YUV_I420) {
-            launch_letterbox_resize_norm_i420_to_nchw_f32(
-                run_stream, input_sram_, input.width, input.height,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
-                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-                letterbox.pad_x, letterbox.pad_y, output_channel);
-        }
-        else if (input.format == PreprocessInputFormat::RGB_CHW) {
-            launch_letterbox_resize_norm_chw_u8_to_nchw_f32(
-                run_stream, input_sram_, input.width, input.height,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
-                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-                letterbox.pad_x, letterbox.pad_y, output_channel);
-        }
-        else {
-            launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(
-                run_stream, input_sram_, input.width, input.height,
-                input.format == PreprocessInputFormat::BGR_HWC,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
-                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-                letterbox.pad_x, letterbox.pad_y, output_channel);
-        }
+        launch_letterbox_resize_norm(
+            run_stream, input_sram_, input.width, input.height, input.format,
+            model_input_sram_, model_width_, model_height_,
+            letterbox.resized_width, letterbox.resized_height,
+            static_cast<int>(letterbox.pad_x), static_cast<int>(letterbox.pad_y),
+            output_channel, bf16_output_);
     };
 
-    if (partition_by_channel) {
+    if (tile_rows > 0) {
+        for (int first = 0; first < model_height_; first += tile_rows) {
+            const int rows = std::min(tile_rows, model_height_ - first);
+            const size_t bytes = row_bytes * rows;
+            launch_letterbox_i420_tile(
+                run_stream, input_sram_, input.width, input.height, model_input_sram_, model_width_,
+                letterbox.resized_width, letterbox.resized_height,
+                static_cast<int>(letterbox.pad_x), static_cast<int>(letterbox.pad_y),
+                first, rows, bf16_output_);
+            if (!check_rt(rtGetLastError(), "RPP I420 preprocessing kernel launch")) return false;
+            if (!tiled_i420) {
+                if (!check_rt(rtMemcpyAsync(model_input_device, model_input_sram_, 3U * bytes,
+                                            rtMemcpySramToDevice, run_stream),
+                              "rtMemcpyAsync preprocess SRAM to model input")) return false;
+            }
+            else {
+                auto* destination = static_cast<unsigned char*>(model_input_device) + row_bytes * first;
+                if (!check_rt(rtMemcpy2DAsync(destination, model_plane_bytes,
+                                              model_input_sram_, bytes, bytes, 3,
+                                              rtMemcpySramToDevice, run_stream),
+                              "rtMemcpy2DAsync I420 tile SRAM to model input")) return false;
+            }
+        }
+    }
+    else if (channel_partitioned) {
         for (int channel = 0; channel < 3; ++channel) {
             launch_channel(channel);
             auto* destination = static_cast<unsigned char*>(model_input_device) +

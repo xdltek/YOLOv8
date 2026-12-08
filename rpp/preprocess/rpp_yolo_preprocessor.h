@@ -2,21 +2,11 @@
 #define XDLTEK_SAMPLES_RPP_YOLO_PREPROCESSOR_H
 
 #include "detection_types.h"
+#include "rpp_preprocess_kernels.cuh"
 
 #include <rpp_runtime.h>
 
 #include <cstddef>
-
-/**
- * @brief Supported source layouts accepted by the RPP YOLOv8 preprocessor.
- */
-enum class PreprocessInputFormat
-{
-    YUV_I420,
-    RGB_HWC,
-    BGR_HWC,
-    RGB_CHW,
-};
 
 /**
  * @brief Location of the source buffer passed to preprocessing.
@@ -84,7 +74,8 @@ public:
      * @param model_width YOLOv8 model input width.
      * @param model_height YOLOv8 model input height.
      */
-    bool init(int max_input_width, int max_input_height, int model_width, int model_height);
+    bool init(int max_input_width, int max_input_height, int model_width, int model_height,
+              bool bf16_output = false);
 
     /**
      * @brief Run RPP YOLOv8 preprocessing into the model input device buffer.
@@ -144,6 +135,7 @@ private:
     int max_input_height_ = 0;
     int model_width_ = 0;
     int model_height_ = 0;
+    bool bf16_output_ = false;
     void* host_input_device_ = nullptr;
     size_t host_input_capacity_ = 0;
     void* host_input_pinned_ = nullptr;

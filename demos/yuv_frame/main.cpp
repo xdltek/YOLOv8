@@ -100,6 +100,10 @@ int main(int argc, char** argv)
     program.add_argument("--dump-inference-prefix")
             .default_value(std::string())
             .help("debug-only prefix for raw inference bindings and manifest.");
+    program.add_argument("--bf16-input")
+        .help("use a BF16 model input binding")
+        .default_value(false)
+        .implicit_value(true);
     program.add_argument("-l", "--loop")
             .default_value(1)
             .help("measured full-pipeline loop count after one warmup pass.")
@@ -183,6 +187,7 @@ int main(int argc, char** argv)
 
     // Step 7: initialize the reusable YOLOv8 pipeline around the requested model.
     YoloV8PipelineOptions pipeline_options;
+    pipeline_options.use_bf16_input = program.get<bool>("--bf16-input");
     pipeline_options.model_path = model_path;
     pipeline_options.debug_dump_prefix = dump_inference_prefix;
     pipeline_options.inference_count = 1;

@@ -208,6 +208,20 @@ scripts/benchmark.sh --model /path/to/model.onnx --demo yuv --loop 20
 
 Each script supports `-h` and `--help`.
 
+Use `--bf16-input` with either script to test an in-memory BF16 input binding on
+SDK 1.6.12.1. Preprocessing writes a two-byte NCHW element directly to the
+inference input buffer. FP32 is the default input binding. The three-engine
+SRAM plan automatically uses FP32 even when BF16 input is requested. OpenRT
+uses BF16 inference in both modes.
+
+The preprocessing SRAM plan uses the decoded source size and the engine's
+input dimensions and dtype. For aligned I420 outputs, one kernel generates all
+three RGB planes. If the full tensor exceeds 22 MiB together with the source,
+the kernel writes a band of rows per plane and one pitched copy places the band
+in the NCHW input buffer. Exact 2× enlargement reuses one color conversion for
+each 2×2 output block. RGB uses channel partitioning when the full tensor
+exceeds the budget. The benchmark sources are 1023×687 RGB and 1280×720 I420.
+
 ## Direct Binary Usage
 
 The scripts are the recommended first-use entry point because they resolve paths, protect the `rpp_server` startup flow, and keep SDK-generated temporary files inside the build directory. To run the binaries directly, use the build directory as the working directory:
@@ -264,7 +278,7 @@ For full command-line options and expected output, see the per-demo guides:
               | rpp/preprocess/RppYoloPreprocessor|
               | one H2D to DDR -> DDR to SRAM     |
               | -> padding bands + resize/color   |
-              | -> normalize -> FP32 NCHW binding |
+              | -> normalize -> NCHW input buffer |
               +-----------------+-----------------+
                                 |
                                 v
@@ -678,6 +692,10 @@ build/logs/     脚本和 benchmark 日志
 
 构建完成后，从仓库根目录运行 demo。发布包不包含 ONNX 模型；可以使用 `-m/--model`，或自行把可选 fallback 放到 `weights/yolov8s.onnx`。
 
+SDK 1.6.12.1 下，两种脚本都可通过 `--bf16-input` 测试内存中的 BF16 输入绑定。前处理直接写出每元素两字节的 NCHW 张量。默认输入绑定为 FP32。三段引擎 SRAM 方案收到 BF16 输入请求时会自动使用 FP32。两种模式的 OpenRT 推理均使用 BF16。
+
+前处理按解码后的源帧尺寸、引擎输入尺寸和数据类型规划 SRAM。对满足对齐要求的 I420 输出，一个 kernel 同时生成三个 RGB 平面。如果源帧加完整输出张量超出 22 MiB，则按行分块，每块通过一次带步长的拷贝写入 NCHW 输入缓冲区。恰好放大 2 倍时，2×2 输出像素共用一次颜色转换。RGB 的完整张量超出预算时按通道处理。基准测试使用 1023×687 RGB 和 1280×720 I420。
+
 ```shell
 scripts/run.sh --model /path/to/model.onnx
 ```
@@ -750,7 +768,7 @@ bin/yolov8_yuv_frame_demo \
               | rpp/preprocess/RppYoloPreprocessor|
               | 一次 H2D 到 DDR -> DDR 到 SRAM   |
               | -> padding 区域清零 + 缩放/转换  |
-              | -> 归一化 -> FP32 NCHW binding   |
+              | -> 归一化 -> NCHW 输入 binding    |
               +-----------------+-----------------+
                                 |
                                 v
