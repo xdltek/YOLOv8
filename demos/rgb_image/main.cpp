@@ -50,8 +50,12 @@ YoloV8StageTimes average_times(const YoloV8StageTimes& total, int count)
     average.inference_ms = total.inference_ms * scale;
     average.postprocess_ms = total.postprocess_ms * scale;
     average.postprocess_decode_ms = total.postprocess_decode_ms * scale;
+    average.postprocess_pack_ms = total.postprocess_pack_ms * scale;
+    average.postprocess_candidate_ms = total.postprocess_candidate_ms * scale;
     average.postprocess_nms_ms = total.postprocess_nms_ms * scale;
+    average.postprocess_gather_ms = total.postprocess_gather_ms * scale;
     average.postprocess_compact_ms = total.postprocess_compact_ms * scale;
+    average.postprocess_residual_ms = total.postprocess_residual_ms * scale;
     average.host_parse_ms = total.host_parse_ms * scale;
     average.host_overhead_ms = total.host_overhead_ms * scale;
     average.accelerator_compute_ms = total.accelerator_compute_ms * scale;
@@ -196,8 +200,12 @@ int main(int argc, char** argv)
         total_times.inference_ms += loop_times.inference_ms;
         total_times.postprocess_ms += loop_times.postprocess_ms;
         total_times.postprocess_decode_ms += loop_times.postprocess_decode_ms;
+        total_times.postprocess_pack_ms += loop_times.postprocess_pack_ms;
+        total_times.postprocess_candidate_ms += loop_times.postprocess_candidate_ms;
         total_times.postprocess_nms_ms += loop_times.postprocess_nms_ms;
+        total_times.postprocess_gather_ms += loop_times.postprocess_gather_ms;
         total_times.postprocess_compact_ms += loop_times.postprocess_compact_ms;
+        total_times.postprocess_residual_ms += loop_times.postprocess_residual_ms;
         total_times.host_parse_ms += loop_times.host_parse_ms;
         total_times.host_overhead_ms += loop_times.host_overhead_ms;
         total_times.accelerator_compute_ms += loop_times.accelerator_compute_ms;

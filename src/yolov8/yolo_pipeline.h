@@ -44,8 +44,11 @@ struct YoloV8StageTimes
     double postprocess_ms = 0.0;
     double postprocess_decode_ms = 0.0;
     double postprocess_pack_ms = 0.0;
+    double postprocess_candidate_ms = 0.0;
     double postprocess_nms_ms = 0.0;
+    double postprocess_gather_ms = 0.0;
     double postprocess_compact_ms = 0.0;
+    double postprocess_residual_ms = 0.0;
     double host_parse_ms = 0.0;
     double host_overhead_ms = 0.0;
     double accelerator_compute_ms = 0.0;

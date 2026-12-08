@@ -159,6 +159,7 @@ struct NmsSramBindings
     const void *input = nullptr;
     void *workspace = nullptr;
     std::size_t workspace_bytes = 0U;
+    void *selected_indices = nullptr;
     uint32_t *num_selected = nullptr;
     float *selected_detections = nullptr;
 };
@@ -198,6 +199,8 @@ struct NmsPlan
     std::size_t input_bytes = 0U;
     std::size_t device_workspace_bytes = 0U;
     std::size_t sram_workspace_bytes = 0U;
+    std::size_t sram_selected_indices_offset = 0U;
+    std::size_t sram_num_selected_offset = 0U;
     std::size_t selected_indices_bytes = 0U;
     std::size_t selected_boxes_bytes = 0U;
     std::size_t selected_detections_bytes = 0U;

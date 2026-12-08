@@ -35,11 +35,14 @@ private:
     bool allocateDeviceResources();
     bool prepareSplitDflCandidates(
         const std::vector<const void*>& split_dfl_outputs,
+        void* handoff_sram,
         rtStream_t stream);
     bool compactNmsCandidates(const void* normalized_rows_device,
                               const void* fp32_boxes_device,
+                              void* handoff_sram,
                               rtStream_t stream);
     bool runCustomNms(const LetterboxInfo& letterbox,
+                      void* handoff_sram,
                       rtStream_t stream);
     bool runDevice(const void* yolo_output_device,
                    const LetterboxInfo& letterbox,
@@ -51,13 +54,10 @@ private:
 
     YoloV8PostprocessConfig config_{};
 
-    std::unique_ptr<rpp_nms_opt::Nms> custom_nms_;
+    std::unique_ptr<rpp_nms_opt::NmsSramRecorder> custom_nms_;
 
     void* host_packet_ = nullptr;
     void* compact_device_ = nullptr;
-    void* candidate_rows_device_ = nullptr;
-    void* candidate_records_device_ = nullptr;
-    void* candidate_total_device_ = nullptr;
     std::size_t compact_packet_bytes_ = 0U;
     std::size_t raw_rows_bytes_ = 0U;
     std::size_t dfl_boxes_bytes_ = 0U;
@@ -66,6 +66,7 @@ private:
     std::size_t split_prepare_sram_bytes_ = 0U;
     std::size_t candidate_rows_bytes_ = 0U;
     std::size_t candidate_records_bytes_ = 0U;
+    std::size_t candidate_handoff_sram_bytes_ = 0U;
     std::size_t candidate_compact_sram_bytes_ = 0U;
     std::size_t custom_nms_sram_bytes_ = 0U;
     bool custom_nms_uses_u16_ = false;
@@ -75,7 +76,9 @@ private:
     rtEvent_t post_start_event_ = nullptr;
     rtEvent_t decode_end_event_ = nullptr;
     rtEvent_t pack_end_event_ = nullptr;
+    rtEvent_t candidate_end_event_ = nullptr;
     rtEvent_t nms_end_event_ = nullptr;
+    rtEvent_t gather_end_event_ = nullptr;
     rtEvent_t post_end_event_ = nullptr;
     rtEvent_t d2h_start_event_ = nullptr;
     rtEvent_t d2h_end_event_ = nullptr;

@@ -660,6 +660,8 @@ void populate_public_plan(const NmsArgs &args, GeometrySelection &selection)
         plan.bucket_grid_dim_y = backend_plan.bucket_grid_dim_y;
         plan.input_bytes = backend_plan.input_bytes;
         plan.sram_workspace_bytes = backend_plan.workspace.total_bytes;
+        plan.sram_selected_indices_offset = backend_plan.workspace.finalized;
+        plan.sram_num_selected_offset = backend_plan.workspace.num_selected;
         plan.selected_indices_bytes = backend_plan.selected_indices_bytes;
         plan.selected_boxes_bytes = backend_plan.selected_boxes_bytes;
         plan.selected_detections_bytes = backend_plan.selected_detections_bytes;

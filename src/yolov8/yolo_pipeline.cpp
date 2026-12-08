@@ -374,8 +374,11 @@ bool YoloV8Pipeline::runInput(const void* data,
     local_times.postprocess_ms = postprocess_profile.nms_device_ms;
     local_times.postprocess_decode_ms = postprocess_profile.dfl_decode_device_ms;
     local_times.postprocess_pack_ms = postprocess_profile.head_pack_device_ms;
+    local_times.postprocess_candidate_ms = postprocess_profile.candidate_compact_device_ms;
     local_times.postprocess_nms_ms = postprocess_profile.nms_core_device_ms;
+    local_times.postprocess_gather_ms = postprocess_profile.selected_gather_device_ms;
     local_times.postprocess_compact_ms = postprocess_profile.compact_device_ms;
+    local_times.postprocess_residual_ms = postprocess_profile.timing_residual_ms;
     local_times.output_d2h_ms = postprocess_profile.device_to_host_device_ms;
     local_times.output_d2h_bytes = postprocess_profile.device_to_host_bytes;
     local_times.logical_output_bytes = postprocess_profile.logical_output_bytes;

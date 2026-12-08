@@ -411,8 +411,8 @@ void NmsSramRecorder::record(const NmsSramBindings &bindings, void *stream)
         throw std::runtime_error("rpp_nms_opt::NmsSramRecorder is not initialized");
     }
     if (bindings.input == nullptr || bindings.workspace == nullptr ||
-        bindings.num_selected == nullptr ||
-        bindings.selected_detections == nullptr || stream == nullptr) {
+        (impl_->active_args.output_format == NmsOutputFormat::BoxScores &&
+         bindings.selected_detections == nullptr) || stream == nullptr) {
         throw std::invalid_argument(
             "rpp_nms_opt::NmsSramRecorder has incomplete bindings");
     }

@@ -22,6 +22,37 @@ std::size_t align_up(std::size_t value, std::size_t alignment)
     return (value + alignment - 1U) / alignment * alignment;
 }
 
+struct CandidateHandoff
+{
+    void* rows = nullptr;
+    void* records = nullptr;
+    std::uint32_t* total = nullptr;
+    std::uint16_t* selected_indices = nullptr;
+    std::uint32_t* selected_count = nullptr;
+    void* compact = nullptr;
+};
+
+CandidateHandoff make_candidate_handoff(void* base,
+                                        std::size_t rows_bytes,
+                                        std::size_t records_bytes,
+                                        std::size_t selected_indices_bytes)
+{
+    auto* cursor = static_cast<unsigned char*>(base);
+    CandidateHandoff view{};
+    view.rows = cursor;
+    cursor += align_up(rows_bytes, kAlignment);
+    view.records = cursor;
+    cursor += align_up(records_bytes, kAlignment);
+    view.total = reinterpret_cast<std::uint32_t*>(cursor);
+    cursor += align_up(sizeof(std::uint32_t), kAlignment);
+    view.selected_indices = reinterpret_cast<std::uint16_t*>(cursor);
+    cursor += align_up(selected_indices_bytes, kAlignment);
+    view.selected_count = reinterpret_cast<std::uint32_t*>(cursor);
+    cursor += align_up(sizeof(std::uint32_t), kAlignment);
+    view.compact = cursor;
+    return view;
+}
+
 rpp_nms_opt::NmsArgs make_custom_nms_args(
     const YoloV8PostprocessConfig& config)
 {
@@ -47,7 +78,10 @@ rpp_nms_opt::NmsArgs make_custom_nms_args(
     args.geometry.bucket_block_dim_y = 1U;
     args.data_type = rpp_nms_opt::NmsDataType::BFloat16;
     args.index_type = rpp_nms_opt::NmsIndexType::Auto;
-    args.iou_matrix_format = rpp_nms_opt::NmsIouMatrixFormat::Auto;
+    // Dense-U16 is the qualified exact-IoU path. The preparation workspace is
+    // released before NMS, so it can coexist with the small SRAM handoff under
+    // the 22 MiB planning limit without using the unqualified packed backend.
+    args.iou_matrix_format = rpp_nms_opt::NmsIouMatrixFormat::DenseU16;
     args.score_threshold = config.confidence_threshold;
     args.iou_threshold = config.nms_threshold;
     args.output_capacity = static_cast<std::uint32_t>(config.max_output_boxes);
@@ -83,13 +117,18 @@ bool YoloV8Postprocessor::allocateDeviceResources()
         2U * align_up(flags_bytes, kAlignment) +
         align_up(config_.has_dfl_logits ?
                      static_cast<std::size_t>(config_.output_rows) * 4U * sizeof(float) : 0U,
-                 kAlignment) +
+                 kAlignment);
+    const std::size_t selected_indices_bytes =
+        static_cast<std::size_t>(config_.max_output_boxes) * 2U * sizeof(std::uint16_t);
+    candidate_handoff_sram_bytes_ =
         align_up(candidate_rows_bytes_, kAlignment) +
-        align_up(candidate_records_bytes_, kAlignment) + sizeof(std::uint32_t);
-    if (candidate_compact_sram_bytes_ > kSramBudget ||
-        rtMalloc(&candidate_rows_device_, candidate_rows_bytes_) != rtSuccess ||
-        rtMalloc(&candidate_records_device_, candidate_records_bytes_) != rtSuccess ||
-        rtMalloc(&candidate_total_device_, sizeof(std::uint32_t)) != rtSuccess) {
+        align_up(candidate_records_bytes_, kAlignment) +
+        align_up(sizeof(std::uint32_t), kAlignment) +
+        align_up(selected_indices_bytes, kAlignment) +
+        align_up(sizeof(std::uint32_t), kAlignment) +
+        compact_packet_bytes_;
+    if (candidate_compact_sram_bytes_ + candidate_handoff_sram_bytes_ > kSramBudget ||
+        custom_nms_sram_bytes_ + candidate_handoff_sram_bytes_ > kSramBudget) {
         return false;
     }
     if (config_.has_dfl_logits) {
@@ -110,11 +149,8 @@ bool YoloV8Postprocessor::allocateDeviceResources()
             align_up(split_scratch_bytes_, kAlignment) +
             align_up(dfl_boxes_bytes_, kAlignment) +
             align_up(normalized_rows_bytes_, kAlignment) +
-            2U * align_up(flags_bytes, kAlignment) +
-            align_up(candidate_rows_bytes_, kAlignment) +
-            align_up(candidate_records_bytes_, kAlignment) +
-            sizeof(std::uint32_t);
-        if (split_prepare_sram_bytes_ > kSramBudget ||
+            2U * align_up(flags_bytes, kAlignment);
+        if (split_prepare_sram_bytes_ + candidate_handoff_sram_bytes_ > kSramBudget ||
             rtMalloc(&compact_device_, compact_packet_bytes_) != rtSuccess ||
             rtHostAlloc(&host_packet_, compact_packet_bytes_, 0U) != rtSuccess) {
             return false;
@@ -184,11 +220,10 @@ bool YoloV8Postprocessor::init(const YoloV8PostprocessConfig& config)
         return false;
     }
     try {
-        custom_nms_ = std::make_unique<rpp_nms_opt::Nms>(
+        custom_nms_ = std::make_unique<rpp_nms_opt::NmsSramRecorder>(
             kNmsInputRows,
             static_cast<std::uint16_t>(config_.class_count));
         custom_nms_->setArgs(make_custom_nms_args(config_));
-        custom_nms_->workspace().sram_bytes = kSramBudget;
         custom_nms_->init();
     } catch (const std::exception& error) {
         std::cerr << "Project-local RPP NMS module initialization failed: "
@@ -200,7 +235,9 @@ bool YoloV8Postprocessor::init(const YoloV8PostprocessConfig& config)
         rtEventCreateWithFlags(&post_start_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&decode_end_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&pack_end_event_, rtEventEnableTiming) != rtSuccess ||
+        rtEventCreateWithFlags(&candidate_end_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&nms_end_event_, rtEventEnableTiming) != rtSuccess ||
+        rtEventCreateWithFlags(&gather_end_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&post_end_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&d2h_start_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&d2h_end_event_, rtEventEnableTiming) != rtSuccess) {
@@ -219,8 +256,9 @@ bool YoloV8Postprocessor::init(const YoloV8PostprocessConfig& config)
               << " bytes\n";
     std::cout << "[POST    ] opt_nms workspace="
               << custom_nms_sram_bytes_
+              << " bytes, handoff=" << candidate_handoff_sram_bytes_
               << " bytes, limit=" << kSramBudget
-              << " bytes, index=U16\n";
+              << " bytes, index=U16, IoU=Dense-U16\n";
     if (config_.has_dfl_logits) {
         std::cout << "[POST    ] fused DFL/pack/compact workspace="
                   << split_prepare_sram_bytes_
@@ -249,11 +287,11 @@ bool YoloV8Postprocessor::run(const void* yolo_output_device,
 
 bool YoloV8Postprocessor::prepareSplitDflCandidates(
     const std::vector<const void*>& split_dfl_outputs,
+    void* handoff_sram,
     rtStream_t stream)
 {
     if (!config_.has_dfl_logits || split_dfl_outputs.size() != 6U ||
-        stream == nullptr || candidate_rows_device_ == nullptr ||
-        candidate_records_device_ == nullptr || candidate_total_device_ == nullptr) {
+        stream == nullptr || handoff_sram == nullptr) {
         return false;
     }
     const std::size_t flags_bytes = static_cast<std::size_t>(config_.output_rows) *
@@ -275,11 +313,10 @@ bool YoloV8Postprocessor::prepareSplitDflCandidates(
     auto* flags_ping = normalized_rows_sram +
         align_up(normalized_rows_bytes_, kAlignment);
     auto* flags_pong = flags_ping + align_up(flags_bytes, kAlignment);
-    auto* candidate_rows_sram = flags_pong + align_up(flags_bytes, kAlignment);
-    auto* candidate_records_sram = candidate_rows_sram +
-        align_up(candidate_rows_bytes_, kAlignment);
-    auto* candidate_total_sram = candidate_records_sram +
-        align_up(candidate_records_bytes_, kAlignment);
+    const std::size_t selected_indices_bytes = custom_nms_->plan().selected_indices_bytes;
+    const CandidateHandoff handoff = make_candidate_handoff(
+        handoff_sram, candidate_rows_bytes_, candidate_records_bytes_,
+        selected_indices_bytes);
 
     std::size_t boxes_offset = 0U;
     bool completed = true;
@@ -343,18 +380,13 @@ bool YoloV8Postprocessor::prepareSplitDflCandidates(
     if (completed) {
         launch_compact_yolov8_candidates(
             stream, normalized_rows_sram, boxes_sram,
-            candidate_rows_sram, candidate_records_sram,
-            flags_ping, flags_pong, candidate_total_sram,
+            handoff.rows, handoff.records,
+            flags_ping, flags_pong, handoff.total,
             config_.output_rows, normalized_output_dimensions_, config_.class_count,
             false, config_.confidence_threshold,
             kNmsInputRows, kExactCandidateCapacity, kNmsBucketWidth);
         completed = rtGetLastError() == rtSuccess &&
-            rtMemcpyAsync(candidate_rows_device_, candidate_rows_sram,
-                          candidate_rows_bytes_, rtMemcpySramToDevice, stream) == rtSuccess &&
-            rtMemcpyAsync(candidate_records_device_, candidate_records_sram,
-                          candidate_records_bytes_, rtMemcpySramToDevice, stream) == rtSuccess &&
-            rtMemcpyAsync(candidate_total_device_, candidate_total_sram,
-                          sizeof(std::uint32_t), rtMemcpySramToDevice, stream) == rtSuccess &&
+            rtEventRecord(candidate_end_event_, stream) == rtSuccess &&
             rtStreamSynchronize(stream) == rtSuccess;
     }
     // Synchronization is required before releasing the temporary SRAM. The
@@ -368,11 +400,11 @@ bool YoloV8Postprocessor::prepareSplitDflCandidates(
 bool YoloV8Postprocessor::compactNmsCandidates(
     const void* normalized_rows_device,
     const void* fp32_boxes_device,
+    void* handoff_sram,
     rtStream_t stream)
 {
     if (normalized_rows_device == nullptr || stream == nullptr ||
-        candidate_rows_device_ == nullptr || candidate_records_device_ == nullptr ||
-        candidate_total_device_ == nullptr) {
+        handoff_sram == nullptr) {
         return false;
     }
     const std::size_t source_element_bytes = config_.output_is_fp32
@@ -394,11 +426,10 @@ bool YoloV8Postprocessor::compactNmsCandidates(
     auto* flags_ping = source_sram + align_up(source_rows_bytes, kAlignment);
     auto* flags_pong = flags_ping + align_up(flags_bytes, kAlignment);
     auto* boxes_sram = flags_pong + align_up(flags_bytes, kAlignment);
-    auto* candidate_rows_sram = boxes_sram + align_up(source_boxes_bytes, kAlignment);
-    auto* candidate_records_sram = candidate_rows_sram +
-        align_up(candidate_rows_bytes_, kAlignment);
-    auto* candidate_total_sram = candidate_records_sram +
-        align_up(candidate_records_bytes_, kAlignment);
+    const std::size_t selected_indices_bytes = custom_nms_->plan().selected_indices_bytes;
+    const CandidateHandoff handoff = make_candidate_handoff(
+        handoff_sram, candidate_rows_bytes_, candidate_records_bytes_,
+        selected_indices_bytes);
 
     bool completed =
         rtMemcpyAsync(source_sram, normalized_rows_device, source_rows_bytes,
@@ -411,18 +442,13 @@ bool YoloV8Postprocessor::compactNmsCandidates(
         launch_compact_yolov8_candidates(
             stream, source_sram,
             source_boxes_bytes == 0U ? nullptr : boxes_sram,
-            candidate_rows_sram, candidate_records_sram,
-            flags_ping, flags_pong, candidate_total_sram,
+            handoff.rows, handoff.records,
+            flags_ping, flags_pong, handoff.total,
             config_.output_rows, normalized_output_dimensions_, config_.class_count,
             config_.output_is_fp32, config_.confidence_threshold,
             kNmsInputRows, kExactCandidateCapacity, kNmsBucketWidth);
         completed = rtGetLastError() == rtSuccess &&
-            rtMemcpyAsync(candidate_rows_device_, candidate_rows_sram,
-                          candidate_rows_bytes_, rtMemcpySramToDevice, stream) == rtSuccess &&
-            rtMemcpyAsync(candidate_records_device_, candidate_records_sram,
-                          candidate_records_bytes_, rtMemcpySramToDevice, stream) == rtSuccess &&
-            rtMemcpyAsync(candidate_total_device_, candidate_total_sram,
-                          sizeof(std::uint32_t), rtMemcpySramToDevice, stream) == rtSuccess &&
+            rtEventRecord(candidate_end_event_, stream) == rtSuccess &&
             rtStreamSynchronize(stream) == rtSuccess;
     }
     if (!completed) rtStreamSynchronize(stream);
@@ -432,61 +458,47 @@ bool YoloV8Postprocessor::compactNmsCandidates(
 
 bool YoloV8Postprocessor::runCustomNms(
     const LetterboxInfo& letterbox,
+    void* handoff_sram,
     rtStream_t stream)
 {
-    if (stream == nullptr || !custom_nms_uses_u16_ || custom_nms_ == nullptr) {
+    if (stream == nullptr || handoff_sram == nullptr ||
+        !custom_nms_uses_u16_ || custom_nms_ == nullptr) {
         return false;
     }
     const std::size_t indices_bytes = custom_nms_->plan().selected_indices_bytes;
     if (indices_bytes == 0U) return false;
-    const std::size_t indices_offset = 0U;
-    const std::size_t count_offset = align_up(
-        indices_offset + indices_bytes, kAlignment);
-    const std::size_t records_offset = align_up(
-        count_offset + sizeof(std::uint32_t), kAlignment);
-    const std::size_t total_offset = align_up(
-        records_offset + candidate_records_bytes_, kAlignment);
-    const std::size_t compact_offset = align_up(
-        total_offset + sizeof(std::uint32_t), kAlignment);
-    const std::size_t workspace_bytes = compact_offset + compact_packet_bytes_;
-    void* result_sram = nullptr;
-    if (rtMallocSram(&result_sram, workspace_bytes) != rtSuccess) {
+    const CandidateHandoff handoff = make_candidate_handoff(
+        handoff_sram, candidate_rows_bytes_, candidate_records_bytes_, indices_bytes);
+    void* nms_workspace = nullptr;
+    if (rtMallocSram(&nms_workspace, custom_nms_sram_bytes_) != rtSuccess) {
         return false;
     }
-    auto* sram_base = static_cast<unsigned char*>(result_sram);
-    void* indices_sram = sram_base + indices_offset;
-    void* count_sram = sram_base + count_offset;
-    void* records_sram = sram_base + records_offset;
-    void* total_sram = sram_base + total_offset;
-    void* compact_sram = sram_base + compact_offset;
     bool completed = false;
-    bool workspace_acquired = false;
     try {
-        custom_nms_->acquireWorkspace();
-        workspace_acquired = true;
-        custom_nms_->record(candidate_rows_device_,
-                            reinterpret_cast<void*>(stream));
-        const auto outputs = custom_nms_->deviceOutputs();
-        completed = outputs.selected_indices != nullptr &&
-            outputs.num_selected != nullptr &&
-            rtMemcpyAsync(indices_sram, outputs.selected_indices,
-                          indices_bytes, rtMemcpyDeviceToSram, stream) == rtSuccess &&
-            rtMemcpyAsync(count_sram, outputs.num_selected,
-                          sizeof(std::uint32_t), rtMemcpyDeviceToSram, stream) == rtSuccess &&
-            rtMemcpyAsync(records_sram, candidate_records_device_,
-                          candidate_records_bytes_, rtMemcpyDeviceToSram, stream) == rtSuccess &&
-            rtMemcpyAsync(total_sram, candidate_total_device_,
-                          sizeof(std::uint32_t), rtMemcpyDeviceToSram, stream) == rtSuccess;
+        rpp_nms_opt::NmsSramBindings bindings{};
+        bindings.input = handoff.rows;
+        bindings.workspace = nms_workspace;
+        bindings.workspace_bytes = custom_nms_sram_bytes_;
+        custom_nms_->record(bindings, reinterpret_cast<void*>(stream));
+        const auto& nms_plan = custom_nms_->plan();
+        auto* nms_base = static_cast<unsigned char*>(nms_workspace);
+        auto* selected_indices = reinterpret_cast<std::uint16_t*>(
+            nms_base + nms_plan.sram_selected_indices_offset);
+        auto* selected_count = reinterpret_cast<std::uint32_t*>(
+            nms_base + nms_plan.sram_num_selected_offset);
+        completed =
+            rtEventRecord(nms_end_event_, stream) == rtSuccess &&
+            rtEventRecord(gather_end_event_, stream) == rtSuccess;
         if (completed) {
-            completed = rtEventRecord(nms_end_event_, stream) == rtSuccess;
             launch_restore_yolov8_compacted_selected(
-                stream, indices_sram, count_sram, records_sram, total_sram,
-                compact_sram, kNmsInputRows, kExactCandidateCapacity,
+                stream, selected_indices, selected_count,
+                handoff.records, handoff.total,
+                handoff.compact, kNmsInputRows, kExactCandidateCapacity,
                 config_.max_output_boxes,
                 letterbox.scale, letterbox.pad_x, letterbox.pad_y,
                 letterbox.source_width, letterbox.source_height);
             completed = rtGetLastError() == rtSuccess &&
-                rtMemcpyAsync(compact_device_, compact_sram, compact_packet_bytes_,
+                rtMemcpyAsync(compact_device_, handoff.compact, compact_packet_bytes_,
                               rtMemcpySramToDevice, stream) == rtSuccess &&
                 rtEventRecord(post_end_event_, stream) == rtSuccess &&
                 rtEventSynchronize(post_end_event_) == rtSuccess;
@@ -496,8 +508,7 @@ bool YoloV8Postprocessor::runCustomNms(
                   << error.what() << '\n';
     }
     if (!completed) rtStreamSynchronize(stream);
-    if (workspace_acquired) custom_nms_->releaseWorkspace();
-    rtFreeSram(result_sram);
+    rtFreeSram(nms_workspace);
     return completed;
 }
 
@@ -513,19 +524,26 @@ bool YoloV8Postprocessor::runDevice(
     if (run_stream == nullptr) return false;
 
     if (rtEventRecord(post_start_event_, run_stream) != rtSuccess) return false;
-    if (config_.has_dfl_logits) {
-        if (!prepareSplitDflCandidates(split_dfl_outputs, run_stream) ||
-            !runCustomNms(letterbox, run_stream)) {
-            return false;
-        }
-    } else {
-        if (rtEventRecord(decode_end_event_, run_stream) != rtSuccess ||
-            rtEventRecord(pack_end_event_, run_stream) != rtSuccess ||
-            !compactNmsCandidates(yolo_output_device, nullptr, run_stream) ||
-            !runCustomNms(letterbox, run_stream)) {
-            return false;
-        }
+    void* handoff_sram = nullptr;
+    if (rtMallocSram(&handoff_sram, candidate_handoff_sram_bytes_) != rtSuccess) {
+        return false;
     }
+    bool completed = false;
+    if (config_.has_dfl_logits) {
+        completed = prepareSplitDflCandidates(
+                        split_dfl_outputs, handoff_sram, run_stream) &&
+                    runCustomNms(letterbox, handoff_sram, run_stream);
+    } else {
+        completed =
+            rtEventRecord(decode_end_event_, run_stream) == rtSuccess &&
+            rtEventRecord(pack_end_event_, run_stream) == rtSuccess &&
+            compactNmsCandidates(
+                yolo_output_device, nullptr, handoff_sram, run_stream) &&
+            runCustomNms(letterbox, handoff_sram, run_stream);
+    }
+    if (!completed) rtStreamSynchronize(run_stream);
+    rtFreeSram(handoff_sram);
+    if (!completed) return false;
     float device_ms = 0.0F;
     if (rtEventElapsedTime(&device_ms, post_start_event_, post_end_event_) !=
         rtSuccess) {
@@ -533,15 +551,21 @@ bool YoloV8Postprocessor::runDevice(
     }
     float decode_ms = 0.0F;
     float pack_ms = 0.0F;
+    float candidate_ms = 0.0F;
     float nms_core_ms = 0.0F;
+    float gather_ms = 0.0F;
     float compact_ms = 0.0F;
     if (rtEventElapsedTime(&decode_ms, post_start_event_, decode_end_event_) !=
             rtSuccess ||
         rtEventElapsedTime(&pack_ms, decode_end_event_, pack_end_event_) !=
             rtSuccess ||
-        rtEventElapsedTime(&nms_core_ms, pack_end_event_, nms_end_event_) !=
+        rtEventElapsedTime(&candidate_ms, pack_end_event_, candidate_end_event_) !=
             rtSuccess ||
-        rtEventElapsedTime(&compact_ms, nms_end_event_, post_end_event_) !=
+        rtEventElapsedTime(&nms_core_ms, candidate_end_event_, nms_end_event_) !=
+            rtSuccess ||
+        rtEventElapsedTime(&gather_ms, nms_end_event_, gather_end_event_) !=
+            rtSuccess ||
+        rtEventElapsedTime(&compact_ms, gather_end_event_, post_end_event_) !=
             rtSuccess) {
         return false;
     }
@@ -589,11 +613,17 @@ bool YoloV8Postprocessor::runDevice(
     const double parse_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - parse_start).count();
     if (profile != nullptr) {
+        const double attributed_ms = static_cast<double>(
+            decode_ms + pack_ms + candidate_ms + nms_core_ms + gather_ms + compact_ms);
         profile->nms_device_ms = static_cast<double>(device_ms);
         profile->dfl_decode_device_ms = static_cast<double>(decode_ms);
         profile->head_pack_device_ms = static_cast<double>(pack_ms);
+        profile->candidate_compact_device_ms = static_cast<double>(candidate_ms);
         profile->nms_core_device_ms = static_cast<double>(nms_core_ms);
+        profile->selected_gather_device_ms = static_cast<double>(gather_ms);
         profile->compact_device_ms = static_cast<double>(compact_ms);
+        profile->timing_residual_ms = std::max(
+            0.0, static_cast<double>(device_ms) - attributed_ms);
         profile->device_to_host_device_ms = static_cast<double>(d2h_ms);
         profile->host_parse_ms = parse_ms;
         profile->device_total_ms = static_cast<double>(device_ms + d2h_ms);
@@ -611,22 +641,19 @@ void YoloV8Postprocessor::releaseResources()
     if (post_start_event_) rtEventDestroy(post_start_event_);
     if (decode_end_event_) rtEventDestroy(decode_end_event_);
     if (pack_end_event_) rtEventDestroy(pack_end_event_);
+    if (candidate_end_event_) rtEventDestroy(candidate_end_event_);
     if (nms_end_event_) rtEventDestroy(nms_end_event_);
+    if (gather_end_event_) rtEventDestroy(gather_end_event_);
     if (post_end_event_) rtEventDestroy(post_end_event_);
     if (d2h_start_event_) rtEventDestroy(d2h_start_event_);
     if (d2h_end_event_) rtEventDestroy(d2h_end_event_);
     post_start_event_ = decode_end_event_ = pack_end_event_ = nullptr;
-    nms_end_event_ = post_end_event_ = nullptr;
+    candidate_end_event_ = nms_end_event_ = gather_end_event_ = nullptr;
+    post_end_event_ = nullptr;
     d2h_start_event_ = d2h_end_event_ = nullptr;
     if (compact_device_) rtFree(compact_device_);
-    if (candidate_rows_device_) rtFree(candidate_rows_device_);
-    if (candidate_records_device_) rtFree(candidate_records_device_);
-    if (candidate_total_device_) rtFree(candidate_total_device_);
     if (host_packet_) rtFreeHost(host_packet_);
     compact_device_ = host_packet_ = nullptr;
-    candidate_rows_device_ = nullptr;
-    candidate_records_device_ = nullptr;
-    candidate_total_device_ = nullptr;
     compact_packet_bytes_ = 0U;
     raw_rows_bytes_ = 0U;
     dfl_boxes_bytes_ = 0U;
@@ -635,6 +662,7 @@ void YoloV8Postprocessor::releaseResources()
     split_prepare_sram_bytes_ = 0U;
     candidate_rows_bytes_ = 0U;
     candidate_records_bytes_ = 0U;
+    candidate_handoff_sram_bytes_ = 0U;
     candidate_compact_sram_bytes_ = 0U;
     custom_nms_sram_bytes_ = 0U;
     custom_nms_uses_u16_ = false;

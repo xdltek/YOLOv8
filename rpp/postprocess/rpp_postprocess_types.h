@@ -26,8 +26,11 @@ struct YoloV8PostprocessProfile
     double nms_device_ms = 0.0;
     double dfl_decode_device_ms = 0.0;
     double head_pack_device_ms = 0.0;
+    double candidate_compact_device_ms = 0.0;
     double nms_core_device_ms = 0.0;
+    double selected_gather_device_ms = 0.0;
     double compact_device_ms = 0.0;
+    double timing_residual_ms = 0.0;
     double device_to_host_device_ms = 0.0;
     double host_parse_ms = 0.0;
     double device_total_ms = 0.0;

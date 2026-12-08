@@ -303,12 +303,17 @@ void U16Backend::record_sram(const NmsSramBindings &bindings, void *stream)
         bindings.workspace_bytes < impl_->plan.workspace.total_bytes) {
         throw std::invalid_argument("rpp_nms_opt U16 SRAM workspace is too small");
     }
-    u16_internal::RuntimeBindings runtime{};
-    runtime.input = bindings.input;
-    runtime.outputs.num_selected = bindings.num_selected;
-    runtime.outputs.selected_detections = bindings.selected_detections;
     const auto workspace = u16_internal::make_workspace_view(
         impl_->plan, bindings.workspace, bindings.workspace_bytes);
+    u16_internal::RuntimeBindings runtime{};
+    runtime.input = bindings.input;
+    runtime.outputs.selected_indices = bindings.selected_indices == nullptr
+        ? reinterpret_cast<uint16_t *>(workspace.finalized)
+        : static_cast<uint16_t *>(bindings.selected_indices);
+    runtime.outputs.num_selected = bindings.num_selected == nullptr
+        ? reinterpret_cast<uint32_t *>(workspace.num_selected)
+        : bindings.num_selected;
+    runtime.outputs.selected_detections = bindings.selected_detections;
     u16_internal::record_sequence(
         impl_->plan, runtime, workspace, impl_->module.get(),
         reinterpret_cast<RPPstream>(stream), impl_->score_threshold,

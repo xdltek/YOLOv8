@@ -221,7 +221,8 @@ void record_sequence(const PreparedPlan &plan,
                  plan.physical_N);
     if (selected_indices != 0U) {
         launch_finalize(module, stream, workspace.slots, workspace.class_source,
-                        workspace.box_source, workspace.finalized,
+                        workspace.box_source,
+                        sram_io ? selected_indices : workspace.finalized,
                         plan.candidate_count, plan.physical_N);
     }
 
@@ -266,12 +267,11 @@ void record_sequence(const PreparedPlan &plan,
         break;
     }
 
-    if (selected_indices != 0U) {
+    if (selected_indices != 0U && !sram_io) {
         check_rt(rtMemcpyAsync(reinterpret_cast<void *>(selected_indices),
                                reinterpret_cast<const void *>(workspace.finalized),
                                plan.selected_indices_bytes,
-                               sram_io ? rtMemcpySramToSram
-                                       : rtMemcpySramToDevice,
+                               rtMemcpySramToDevice,
                                stream),
                  "rpp_nms_opt U16 selected-index output copy failed");
     }
