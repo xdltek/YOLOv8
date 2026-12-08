@@ -11,6 +11,12 @@
 namespace
 {
 constexpr size_t kSafeSramBudgetBytes = 22U * 1024U * 1024U;
+constexpr size_t kSramAlignmentBytes = 256U;
+
+size_t align_up(size_t value, size_t alignment)
+{
+    return ((value + alignment - 1U) / alignment) * alignment;
+}
 
 /**
  * @brief Check whether the RPP YOLO preprocessing path has an implementation for the format.
@@ -64,11 +70,7 @@ RppYoloPreprocessor::~RppYoloPreprocessor()
         rtStreamDestroy(run_stream_);
         run_stream_ = nullptr;
     }
-    // Release persistent DDR and pinned host staging buffers owned by this preprocessor.
-    if (host_input_device_ != nullptr) {
-        rtFree(host_input_device_);
-        host_input_device_ = nullptr;
-    }
+    // Release the pinned host staging buffer owned by this preprocessor.
     if (host_input_pinned_ != nullptr) {
         rtFreeHost(host_input_pinned_);
         host_input_pinned_ = nullptr;
@@ -81,16 +83,10 @@ RppYoloPreprocessor::~RppYoloPreprocessor()
  */
 void RppYoloPreprocessor::releaseSramBuffers()
 {
-    // These buffers persist across frames and are released only when this preprocessor is replaced.
-    if (input_sram_ != nullptr) {
-        rtFreeSram(input_sram_);
-        input_sram_ = nullptr;
-        input_sram_capacity_ = 0;
-    }
-    if (model_input_sram_ != nullptr) {
-        rtFreeSram(model_input_sram_);
-        model_input_sram_ = nullptr;
-        model_input_sram_capacity_ = 0;
+    if (workspace_sram_ != nullptr) {
+        rtFreeSram(workspace_sram_);
+        workspace_sram_ = nullptr;
+        workspace_sram_capacity_ = 0;
     }
 }
 
@@ -149,18 +145,7 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
         return false;
     }
 
-    // Stage host input once in reusable device DDR. All remaining copies are device-internal.
-    void* device_input = nullptr;
-    if (!copyHostInputToDevice(input, run_stream, &device_input)) {
-        return false;
-    }
-    if (profile != nullptr) {
-        profile->host_to_device_bytes = input.memory_type == PreprocessMemoryType::Host ?
-                                        rpp_preprocess_input_bytes(input.format, input.width, input.height) :
-                                        0U;
-    }
-
-    // Allocate SRAM workspace once and reuse it across independent preprocessing calls.
+    // Plan one aligned SRAM allocation for both source input and output workspace.
     size_t input_bytes = rpp_preprocess_input_bytes(input.format, input.width, input.height);
     const size_t model_plane_bytes = static_cast<size_t>(model_width_) *
                                      static_cast<size_t>(model_height_) *
@@ -170,23 +155,34 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
         input_bytes + model_input_bytes > kSafeSramBudgetBytes;
     const size_t output_workspace_bytes = partition_by_channel
         ? model_plane_bytes : model_input_bytes;
-    if (input_bytes + output_workspace_bytes > kSafeSramBudgetBytes) {
+    const size_t input_workspace_bytes = align_up(input_bytes, kSramAlignmentBytes);
+    const size_t total_workspace_bytes = input_workspace_bytes + output_workspace_bytes;
+    if (total_workspace_bytes > kSafeSramBudgetBytes) {
         std::cerr << "Preprocessing cannot fit the source and one output plane in the "
                      "22 MiB SRAM safety budget."
                   << std::endl;
         return false;
     }
-    if (!ensureSramBuffer(&input_sram_, &input_sram_capacity_, input_bytes)) {
+    if (!ensureSramBuffer(&workspace_sram_, &workspace_sram_capacity_,
+                          total_workspace_bytes)) {
         return false;
+    }
+    auto* input_sram = static_cast<unsigned char*>(workspace_sram_);
+    auto* model_input_sram = input_sram + input_workspace_bytes;
+
+    // Host input crosses the Host/accelerator boundary exactly once, directly
+    // into SRAM. Device-backed input remains a device-internal DDR-to-SRAM copy.
+    if (!copyHostInputToSram(input, input_sram, run_stream)) {
+        return false;
+    }
+    if (profile != nullptr) {
+        profile->host_to_device_bytes = input.memory_type == PreprocessMemoryType::Host ?
+                                        input_bytes : 0U;
     }
 
     // Save letterbox metadata so postprocessing can map boxes back to the original source size.
     letterbox = make_letterbox_info(input.width, input.height, model_width_, model_height_);
 
-    if (!ensureSramBuffer(&model_input_sram_, &model_input_sram_capacity_,
-                          output_workspace_bytes)) {
-        return false;
-    }
     const int current_partition_mode = partition_by_channel ? 1 : 0;
     if (last_partition_mode_ != current_partition_mode) {
         std::cout << "[PREPROC ] SRAM plan: "
@@ -206,35 +202,37 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
                   "rtEventRecord preprocess start")) {
         return false;
     }
-    if (!check_rt(rtMemcpyAsync(input_sram_,
-                                device_input,
-                                input_bytes,
-                                rtMemcpyDeviceToSram,
-                                run_stream),
-                  "rtMemcpyAsync preprocess DDR to SRAM")) {
-        return false;
+    if (input.memory_type == PreprocessMemoryType::Device) {
+        if (!check_rt(rtMemcpyAsync(input_sram,
+                                    input.data,
+                                    input_bytes,
+                                    rtMemcpyDeviceToSram,
+                                    run_stream),
+                      "rtMemcpyAsync preprocess DDR to SRAM")) {
+            return false;
+        }
     }
 
     const auto launch_channel = [&](int output_channel) {
         if (input.format == PreprocessInputFormat::YUV_I420) {
             launch_letterbox_resize_norm_i420_to_nchw_f32(
-                run_stream, input_sram_, input.width, input.height,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
+                run_stream, input_sram, input.width, input.height,
+                reinterpret_cast<float*>(model_input_sram), model_width_, model_height_,
                 letterbox.resized_width, letterbox.resized_height, letterbox.scale,
                 letterbox.pad_x, letterbox.pad_y, output_channel);
         }
         else if (input.format == PreprocessInputFormat::RGB_CHW) {
             launch_letterbox_resize_norm_chw_u8_to_nchw_f32(
-                run_stream, input_sram_, input.width, input.height,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
+                run_stream, input_sram, input.width, input.height,
+                reinterpret_cast<float*>(model_input_sram), model_width_, model_height_,
                 letterbox.resized_width, letterbox.resized_height, letterbox.scale,
                 letterbox.pad_x, letterbox.pad_y, output_channel);
         }
         else {
             launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(
-                run_stream, input_sram_, input.width, input.height,
+                run_stream, input_sram, input.width, input.height,
                 input.format == PreprocessInputFormat::BGR_HWC,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
+                reinterpret_cast<float*>(model_input_sram), model_width_, model_height_,
                 letterbox.resized_width, letterbox.resized_height, letterbox.scale,
                 letterbox.pad_x, letterbox.pad_y, output_channel);
         }
@@ -246,7 +244,7 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
             auto* destination = static_cast<unsigned char*>(model_input_device) +
                                 static_cast<size_t>(channel) * model_plane_bytes;
             if (!check_rt(rtGetLastError(), "RPP partitioned preprocessing kernel launch") ||
-                !check_rt(rtMemcpyAsync(destination, model_input_sram_, model_plane_bytes,
+                !check_rt(rtMemcpyAsync(destination, model_input_sram, model_plane_bytes,
                                         rtMemcpySramToDevice, run_stream),
                           "rtMemcpyAsync preprocess plane SRAM to model input")) {
                 return false;
@@ -256,7 +254,7 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
     else {
         launch_channel(-1);
         if (!check_rt(rtGetLastError(), "RPP preprocessing kernel launch") ||
-            !check_rt(rtMemcpyAsync(model_input_device, model_input_sram_, model_input_bytes,
+            !check_rt(rtMemcpyAsync(model_input_device, model_input_sram, model_input_bytes,
                                     rtMemcpySramToDevice, run_stream),
                       "rtMemcpyAsync preprocess SRAM to model input")) {
             return false;
@@ -286,32 +284,6 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
             profile->host_to_device_ms = h2d_ms;
         }
     }
-    return true;
-}
-
-/**
- * @brief Grow or reuse a device DDR buffer for preprocessing input staging.
- */
-bool RppYoloPreprocessor::ensureDeviceBuffer(void** buffer, size_t* capacity, size_t required_bytes)
-{
-    // Reuse the current allocation when it is already large enough for this frame.
-    if (buffer == nullptr || capacity == nullptr || required_bytes == 0) {
-        return false;
-    }
-    if (*buffer != nullptr && *capacity >= required_bytes) {
-        return true;
-    }
-    if (*buffer != nullptr) {
-        if (!check_rt(rtFree(*buffer), "rtFree")) {
-            return false;
-        }
-        *buffer = nullptr;
-        *capacity = 0;
-    }
-    if (!check_rt(rtMalloc(buffer, required_bytes), "rtMalloc")) {
-        return false;
-    }
-    *capacity = required_bytes;
     return true;
 }
 
@@ -368,18 +340,16 @@ bool RppYoloPreprocessor::ensureSramBuffer(void** buffer, size_t* capacity, size
 }
 
 /**
- * @brief Copy host input into device DDR or forward an existing device input pointer.
+ * @brief Copy host input directly into the source SRAM workspace.
  */
-bool RppYoloPreprocessor::copyHostInputToDevice(const PreprocessInput& input,
-                                                rtStream_t stream,
-                                                void** device_input)
+bool RppYoloPreprocessor::copyHostInputToSram(const PreprocessInput& input,
+                                              void* input_sram,
+                                              rtStream_t stream)
 {
-    // Device-backed inputs are already in the address space expected by downstream stages.
-    if (device_input == nullptr) {
+    if (input_sram == nullptr) {
         return false;
     }
     if (input.memory_type == PreprocessMemoryType::Device) {
-        *device_input = const_cast<void*>(input.data);
         return true;
     }
 
@@ -389,26 +359,22 @@ bool RppYoloPreprocessor::copyHostInputToDevice(const PreprocessInput& input,
         std::cerr << "Input bytes are smaller than required preprocessing bytes." << std::endl;
         return false;
     }
-    if (!ensureDeviceBuffer(&host_input_device_, &host_input_capacity_, required)) {
-        return false;
-    }
     if (!ensureHostPinnedBuffer(&host_input_pinned_, &host_input_pinned_capacity_, required)) {
         return false;
     }
     std::memcpy(host_input_pinned_, input.data, required);
     if (!check_rt(rtEventRecord(h2d_start_event_, stream),
                   "rtEventRecord preprocess H2D start") ||
-        !check_rt(rtMemcpyAsync(host_input_device_,
+        !check_rt(rtMemcpyAsync(input_sram,
                                 host_input_pinned_,
                                 required,
-                                rtMemcpyHostToDevice,
+                                rtMemcpyHostToSram,
                                 stream),
-                  "rtMemcpyAsync preprocess H2D") ||
+                  "rtMemcpyAsync preprocess Host to SRAM") ||
         !check_rt(rtEventRecord(h2d_end_event_, stream),
                   "rtEventRecord preprocess H2D end")) {
         return false;
     }
-    *device_input = host_input_device_;
     return true;
 }
 
