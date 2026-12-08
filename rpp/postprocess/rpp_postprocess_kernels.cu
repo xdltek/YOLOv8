@@ -314,26 +314,43 @@ __global__ void compact_candidate_source_rows_kernel(
     rpp_storemask(selected_rows + rank, safe, valid);
 }
 
-__global__ void pack_selected_channel_major_scale_kernel(
+__global__ void pack_selected_channel_major_scales_kernel(
     const float* boxes, const std::uint16_t* classes,
     const int* selected_rows, const std::uint32_t* candidate_total,
-    std::uint16_t* candidate_rows, int global_row_offset, int scale_rows,
+    std::uint16_t* candidate_rows, int scale0_rows, int scale1_rows,
+    int scale2_rows,
     int dimensions, int class_count, int capacity, int candidate_stride)
 {
     const int rank = blockIdx.x;
     const int channel = threadIdx.x;
     const int bounded_total = rpp_min(static_cast<int>(candidate_total[0]), capacity);
     const int safe_rank = rpp_min(rank, rpp_max(bounded_total - 1, 0));
-    const int global_row = selected_rows[safe_rank];
+    const int selected_global_row = selected_rows[safe_rank];
+    const int total_rows = scale0_rows + scale1_rows + scale2_rows;
+    const int global_row = rpp_min(rpp_max(selected_global_row, 0), total_rows - 1);
+    const short use_scale1 = static_cast<short>(global_row >= scale0_rows);
+    const short use_scale2 = static_cast<short>(
+        global_row >= scale0_rows + scale1_rows);
+    int global_row_offset = rpp_select(0, scale0_rows, use_scale1);
+    global_row_offset = rpp_select(
+        global_row_offset, scale0_rows + scale1_rows, use_scale2);
+    int scale_rows = rpp_select(scale0_rows, scale1_rows, use_scale1);
+    scale_rows = rpp_select(scale_rows, scale2_rows, use_scale2);
+    int classes_offset = rpp_select(
+        0, scale0_rows * class_count, use_scale1);
+    classes_offset = rpp_select(
+        classes_offset, (scale0_rows + scale1_rows) * class_count, use_scale2);
     const int local_row = global_row - global_row_offset;
     const int safe_local = rpp_min(rpp_max(local_row, 0), scale_rows - 1);
     const short active = static_cast<short>(
-        rank < bounded_total && local_row >= 0 && local_row < scale_rows &&
+        rank < bounded_total && selected_global_row >= 0 &&
+        selected_global_row < total_rows &&
         channel < dimensions);
     const int box_channel = rpp_min(channel, 3);
     const int class_channel = rpp_min(rpp_max(channel - 4, 0), class_count - 1);
     const float box_value = boxes[rank * 4 + box_channel];
-    const float logit = bf16_to_float(classes[class_channel * scale_rows + safe_local]);
+    const float logit = bf16_to_float(
+        classes[classes_offset + class_channel * scale_rows + safe_local]);
     const float probability = rpp_div(1.0F, 1.0F + rpp_expf(-logit));
     const float selected_value = rpp_select(
         probability, box_value, static_cast<short>(channel < 4));
@@ -343,19 +360,14 @@ __global__ void pack_selected_channel_major_scale_kernel(
         value, active);
 }
 
-__global__ void pack_selected_records_scale_kernel(
+__global__ void pack_selected_records_kernel(
     const float* boxes, const std::uint16_t* candidate_rows,
-    const int* selected_rows, const std::uint32_t* candidate_total,
-    float* records, int global_row_offset, int scale_rows, int class_count,
+    const std::uint32_t* candidate_total, float* records, int class_count,
     int dimensions, int capacity, int candidate_stride)
 {
     const int rank = blockIdx.x * blockDim.x + threadIdx.x;
     const int total = rpp_min(static_cast<int>(candidate_total[0]), capacity);
-    const int safe_rank = rpp_min(rank, rpp_max(total - 1, 0));
-    const int global_row = selected_rows[safe_rank];
-    const int local_row = global_row - global_row_offset;
-    const short active = static_cast<short>(
-        rank < total && local_row >= 0 && local_row < scale_rows);
+    const short active = static_cast<short>(rank < total);
     const std::uint16_t* packed =
         candidate_rows + rank * candidate_stride * dimensions;
     float best_score = bf16_to_float(packed[4]);
@@ -792,7 +804,7 @@ void launch_yolov8_candidate_index_and_clear(
         static_cast<std::uint16_t*>(candidate_rows_sram), elements);
 }
 
-void launch_pack_yolov8_selected_scale(
+void launch_pack_yolov8_selected_scales(
     rtStream_t stream,
     const void* boxes_fp32_sram,
     const void* classes_bf16_sram,
@@ -800,8 +812,9 @@ void launch_pack_yolov8_selected_scale(
     const void* candidate_total_sram,
     void* candidate_rows_sram,
     void* candidate_records_sram,
-    int global_row_offset,
-    int scale_rows,
+    int scale0_rows,
+    int scale1_rows,
+    int scale2_rows,
     int dimensions,
     int class_count,
     int candidate_capacity,
@@ -811,13 +824,13 @@ void launch_pack_yolov8_selected_scale(
         static_cast<unsigned int>(dimensions), 1, 1};
     dim3 row_grid = {
         static_cast<unsigned int>(candidate_capacity), 1, 1};
-    pack_selected_channel_major_scale_kernel<<<row_grid, row_block, 0, stream>>>(
+    pack_selected_channel_major_scales_kernel<<<row_grid, row_block, 0, stream>>>(
         static_cast<const float*>(boxes_fp32_sram),
         static_cast<const std::uint16_t*>(classes_bf16_sram),
         static_cast<const int*>(selected_rows_sram),
         static_cast<const std::uint32_t*>(candidate_total_sram),
         static_cast<std::uint16_t*>(candidate_rows_sram),
-        global_row_offset, scale_rows, dimensions, class_count,
+        scale0_rows, scale1_rows, scale2_rows, dimensions, class_count,
         candidate_capacity, candidate_stride);
     dim3 record_block = {256, 1, 1};
     dim3 record_grid = {
@@ -825,13 +838,12 @@ void launch_pack_yolov8_selected_scale(
             (candidate_capacity + static_cast<int>(record_block.x) - 1) /
             static_cast<int>(record_block.x)),
         1, 1};
-    pack_selected_records_scale_kernel<<<record_grid, record_block, 0, stream>>>(
+    pack_selected_records_kernel<<<record_grid, record_block, 0, stream>>>(
         static_cast<const float*>(boxes_fp32_sram),
         static_cast<const std::uint16_t*>(candidate_rows_sram),
-        static_cast<const int*>(selected_rows_sram),
         static_cast<const std::uint32_t*>(candidate_total_sram),
         static_cast<float*>(candidate_records_sram),
-        global_row_offset, scale_rows, class_count, dimensions,
+        class_count, dimensions,
         candidate_capacity, candidate_stride);
 }
 

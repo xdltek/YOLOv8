@@ -49,7 +49,7 @@ void launch_yolov8_candidate_index_and_clear(
     int candidate_row_capacity,
     int candidate_capacity);
 
-void launch_pack_yolov8_selected_scale(
+void launch_pack_yolov8_selected_scales(
     rtStream_t stream,
     const void* boxes_fp32_sram,
     const void* classes_bf16_sram,
@@ -57,8 +57,9 @@ void launch_pack_yolov8_selected_scale(
     const void* candidate_total_sram,
     void* candidate_rows_sram,
     void* candidate_records_sram,
-    int global_row_offset,
-    int scale_rows,
+    int scale0_rows,
+    int scale1_rows,
+    int scale2_rows,
     int dimensions,
     int class_count,
     int candidate_capacity,

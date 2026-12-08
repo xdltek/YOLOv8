@@ -2,12 +2,12 @@
 
 ## SDK 1.6.12.1 Optimization Update (Branch 1.6.12)
 
-This update reduces large-resolution YOLOv8 postprocessing latency without changing the accepted detection results or the customer ONNX graph. For split DFL heads, RPP applies the class threshold and stable index scan before DFL, then decodes and packs only qualified rows. The full-anchor decoded-box tensor and full `[N,84]` row tensor are no longer materialized before `opt_nms`.
+This update reduces large-resolution YOLOv8 postprocessing latency without changing the accepted detection results or the customer ONNX graph. For split DFL heads, RPP retains all three class planes in SRAM, applies the class threshold and stable index scan before DFL, then decodes only qualified rows. One fused row kernel and one record kernel pack all three scales. The full-anchor decoded-box tensor and full `[N,84]` row tensor are no longer materialized before `opt_nms`.
 
 - Qualified scope: COCO80 YOLOv8n/s/m/l/x detection at 640×640, 1280×1024, and 1920×1088.
-- Numerical regression: 30/30 RGB and I420 combinations produced non-empty detections with counts matching the accepted pre-optimization matrix. Frozen 1920×1088 YOLOv8n RGB and I420 detection JSON from commit `8f93c25` remained byte-identical after selected-only DFL was enabled.
-- SRAM planning: the split-head preparation workspace is 3,548,160 bytes at 1280×1024 and 5,621,504 bytes at 1920×1088, within the 22 MiB application planning limit.
-- Performance: the updated warmup-plus-20-frame RGB measurements are published in `README.md`. Split-head postprocessing measures approximately 18.1–19.4 ms in the qualified matrix, compared with approximately 43.8 ms at 1280×1024 and 61.2 ms at 1920×1088 before selected-only DFL and direct SRAM handoff.
+- Numerical regression: all 30 RGB/I420 detection JSON files remained byte-identical to the accepted selected-only DFL baseline at commit `15aea8e`. Frozen 1920×1088 YOLOv8n RGB and I420 results from commit `8f93c25` also remained byte-identical.
+- SRAM planning: the split-head preparation workspace is 7,193,600 bytes at 1280×1024 and 11,431,424 bytes at 1920×1088. Including the 1,089,920-byte candidate handoff, the peak remains within the 22 MiB application planning limit.
+- Performance: the updated warmup-plus-20-frame RGB measurements are published in `README.md`. Split-head postprocessing measures approximately 11.1–13.4 ms at 1280×1024 and 13.3–14.7 ms at 1920×1088, compared with approximately 43.8 ms and 61.2 ms respectively before the fused SRAM postprocess path.
 - Boundary contract: preprocessing still performs one input H2D per frame, postprocessing still performs one compact-result D2H, and the project-local `opt_nms` implementation remains in use.
 - Timing visibility: the report now separates class filter/scan, selected-row DFL decode, selected-row packing, `opt_nms`, gather, restore/compact, and runtime residual time.
 
@@ -85,12 +85,12 @@ These measurements are reference results from the validated RPP environment. Per
 
 ## SDK 1.6.12.1 优化更新（1.6.12 分支）
 
-本次更新在不改变已接受检测结果和客户 ONNX 图的前提下，降低大分辨率 YOLOv8 后处理耗时。对于拆分 DFL head，RPP 先执行类别阈值筛选和稳定索引扫描，再仅对命中行执行 DFL 解码和打包。进入 `opt_nms` 前不再物化全 anchor 解码框 tensor 和完整 `[N,84]` 行 tensor。
+本次更新在不改变已接受检测结果和客户 ONNX 图的前提下，降低大分辨率 YOLOv8 后处理耗时。对于拆分 DFL head，RPP 将三路 class plane 保留在 SRAM 中，先执行类别阈值筛选和稳定索引扫描，再仅对命中行执行 DFL 解码，并通过一次融合行 kernel 和一次记录 kernel 完成三尺度打包。进入 `opt_nms` 前不再物化全 anchor 解码框 tensor 和完整 `[N,84]` 行 tensor。
 
 - 验证范围：640×640、1280×1024 和 1920×1088 下的 COCO80 YOLOv8n/s/m/l/x 检测模型。
-- 数值回归：30/30 个 RGB 和 I420 组合均产生非空检测，且检测数量与优化前已接受矩阵一致。启用仅命中候选 DFL 后，冻结提交 `8f93c25` 的 1920×1088 YOLOv8n RGB 和 I420 检测 JSON 仍保持逐字节一致。
-- SRAM 规划：1280×1024 的拆分 head 准备 workspace 为 3,548,160 字节，1920×1088 为 5,621,504 字节，均低于应用的 22 MiB 规划上限。
-- 性能：更新后的 warmup + 20 帧 RGB 测量数据见 `README.md`。合格矩阵中拆分 head 后处理约为 18.1–19.4 ms；优化前 1280×1024 约为 43.8 ms，1920×1088 约为 61.2 ms。
+- 数值回归：30 个 RGB/I420 检测 JSON 均与提交 `15aea8e` 的已接受 selected-only DFL 基线逐字节一致；冻结提交 `8f93c25` 的 1920×1088 YOLOv8n RGB 和 I420 结果也继续保持逐字节一致。
+- SRAM 规划：1280×1024 的拆分 head 准备 workspace 为 7,193,600 字节，1920×1088 为 11,431,424 字节；计入 1,089,920 字节候选 handoff 后，峰值仍低于应用的 22 MiB 规划上限。
+- 性能：更新后的 warmup + 20 帧 RGB 测量数据见 `README.md`。拆分 head 后处理在 1280×1024 下约为 11.1–13.4 ms，在 1920×1088 下约为 13.3–14.7 ms；融合 SRAM 后处理路径优化前分别约为 43.8 ms 和 61.2 ms。
 - 边界契约：每帧前处理仍只有一次输入 H2D，后处理仍只有一次紧凑结果 D2H，并继续使用工程内置 `opt_nms` 实现。
 - 计时可见性：性能报告现在分别展示类别筛选/扫描、命中行 DFL、命中行打包、`opt_nms`、gather、坐标恢复/压缩和 runtime residual。
 

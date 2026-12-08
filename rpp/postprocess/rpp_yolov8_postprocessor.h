@@ -63,6 +63,7 @@ private:
     std::size_t dfl_boxes_bytes_ = 0U;
     std::size_t selected_rows_bytes_ = 0U;
     std::size_t split_scratch_bytes_ = 0U;
+    std::size_t split_classes_bytes_ = 0U;
     std::size_t split_prepare_sram_bytes_ = 0U;
     std::size_t candidate_rows_bytes_ = 0U;
     std::size_t candidate_records_bytes_ = 0U;

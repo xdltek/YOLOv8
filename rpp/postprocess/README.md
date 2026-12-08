@@ -31,7 +31,7 @@ Validated contracts include:
 
 The qualified release scope is static COCO80 detection. Classification, segmentation, pose, oriented-box, custom-class, dynamic-shape, and embedded-NMS outputs require separate postprocessing and validation.
 
-For split DFL heads, per-scale regression and class data reuse one temporary SRAM region. Class filtering preserves scale-major spatial order, and the full-anchor box tensor is never materialized. Only qualified rows receive FP32 DFL decode and row packing before direct SRAM handoff to fixed-capacity `opt_nms`. The planned preparation workspace is 3,548,160 bytes at 1280×1024 and 5,621,504 bytes at 1920×1088, below the 22 MiB application planning limit.
+For split DFL heads, all three class planes remain in one temporary SRAM workspace from threshold filtering through candidate packing. Class filtering preserves scale-major spatial order, and the full-anchor box tensor is never materialized. Only qualified rows receive FP32 DFL decode. One fused row kernel and one record kernel pack candidates across all three scales before direct SRAM handoff to fixed-capacity `opt_nms`. The planned preparation workspace is 7,193,600 bytes at 1280×1024 and 11,431,424 bytes at 1920×1088; including the 1,089,920-byte candidate handoff, the peak remains below the 22 MiB application planning limit.
 
 ## CPU Boundary
 
@@ -77,7 +77,7 @@ Class filtering, stable index generation, selected-row DFL decode, row packing, 
 
 本版本的合格范围为静态 COCO80 检测。分类、分割、姿态、旋转框、自定义类别、动态 shape 和内嵌 NMS 输出需要单独适配和验证。
 
-对于拆分 DFL head，各尺度 regression 和 class 数据复用一块临时 SRAM。类别筛选保持 scale-major 空间顺序，不再物化全 anchor 框 tensor；仅对命中行执行 FP32 DFL 解码和行打包，然后在 SRAM 内直接交接给固定容量的 `opt_nms`。1280×1024 下的规划准备 workspace 为 3,548,160 字节，1920×1088 为 5,621,504 字节，均低于应用的 22 MiB 规划上限。
+对于拆分 DFL head，三路 class plane 从阈值筛选到候选打包始终保留在同一块临时 SRAM workspace。类别筛选保持 scale-major 空间顺序，不再物化全 anchor 框 tensor；仅对命中行执行 FP32 DFL 解码，并通过一次融合行 kernel 和一次记录 kernel 完成三尺度候选打包，然后在 SRAM 内直接交接给固定容量的 `opt_nms`。1280×1024 下的规划准备 workspace 为 7,193,600 字节，1920×1088 为 11,431,424 字节；计入 1,089,920 字节候选 handoff 后，峰值仍低于应用的 22 MiB 规划上限。
 
 ## CPU 边界
 
