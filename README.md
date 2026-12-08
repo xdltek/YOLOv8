@@ -61,36 +61,73 @@ scripts/benchmark.sh --model /path/to/model.onnx
 
 ## Repository Layout
 
-Linked paths in this section can be clicked to jump to their detailed README.
+### Application Architecture
 
-- `CMakeLists.txt`
-  Root build entry. Configures shared dependencies and builds the reusable libraries and demo targets.
-- `src/perf/`
-  Optional `rpp_perf` trace session wrapper. It is active only when CMake is configured with `-DYOLO_ENABLE_RPP_PERF=ON`; perf-enabled demo builds automatically save trace files under `build/trace`.
-- `src/utils/`
-  Logging, ONNX parse helper, buffer helpers, and CLI/path utilities.
-- `src/yolov8/`
-  YOLOv8-specific labels, detection types, visualization, and pipeline composition.
-- [`rpp/`](rpp/README.md)
-  RPP hardware-facing modules, including OpenRT inference, preprocessing kernels/modules, and YOLOv8 postprocessing.
-- [`rpp/preprocess/`](rpp/preprocess/README.md)
-  RPP input formats, letterbox geometry, normalization, and memory-flow details.
-- [`rpp/postprocess/`](rpp/postprocess/README.md)
-  YOLOv8 output contracts, transpose, score reduction, and fused RPP NMS details.
-- `demos/`
-  Executable demo entries, including RGB image and I420 YUV frame demos.
-- [`docs/`](docs/README.md)
-  Public project documentation, logo assets, and API documentation links.
-- `scripts/`
-  Standard build, run, and benchmark command entry points.
-- `assets/`
-  Source sample image and I420 frame copied into `build/assets/` for quick verification.
-- `weights/`
-  Empty placeholder directory only. ONNX files are not part of the repository or release package.
-- `3rd_party/`
-  `argparse` header-only library used by demo main files for CLI parsing.
+```text
+                         +-----------------------------+
+                         | scripts/                    |
+                         | build, run, and benchmark   |
+                         +--------------+--------------+
+                                        |
+                    +-------------------+-------------------+
+                    |                                       |
+                    v                                       v
+        +---------------------------+           +---------------------------+
+        | demos/rgb_image           |           | demos/yuv_frame           |
+        | RGB/BGR application entry |           | I420 application entry    |
+        +-------------+-------------+           +-------------+-------------+
+                      |                                       |
+                      +-------------------+-------------------+
+                                          |
+                                          v
+                         +----------------+----------------+
+                         | src/yolov8/YoloV8Pipeline       |
+                         | application composition and API |
+                         +----------------+----------------+
+                                          |
+                                          |
+                                          v
++-------------------------+    +-------------------------+    +-------------------------+
+| rpp/preprocess          | -> | rpp/inference           | -> | rpp/postprocess         |
+| H2D, resize, letterbox, |    | build/reuse in-memory   |    | DFL decode, candidate   |
+| color conversion, NCHW |    | OpenRT BF16 engine      |    | compact, opt_nms, D2H   |
++-------------------------+    +-------------------------+    +------------+------------+
+                                                                          |
+                                                                          v
+                                                         +----------------+----------------+
+                                                         | src/yolov8 visualization/report |
+                                                         | draw, save, latency, and FPS     |
+                                                         +---------------------------------+
+```
 
-This repository does not include or track ONNX model files in Git. Building is independent of model availability and never downloads or verifies a model. Normally pass an external model path with `-m/--model`; for YOLOv5-compatible convenience, the scripts use a user-provided `weights/yolov8s.onnx` when `--model` is omitted. Class names for overlays use the embedded MS COCO 80-class list in `src/yolov8/labels.cpp` (`coco80_class_labels()`); classes beyond that table are displayed as `class_<id>`.
+### Directory Tree
+
+```text
+YOLOv8/
+├── CMakeLists.txt                  # Root build definition
+├── scripts/                        # Build, run, and benchmark commands
+├── demos/
+│   ├── rgb_image/                  # RGB/BGR executable and guide
+│   └── yuv_frame/                  # I420 executable and guide
+├── src/
+│   ├── yolov8/                     # Pipeline, types, labels, drawing, reporting
+│   ├── perf/                       # Optional Perfetto trace integration
+│   └── utils/                      # Shared CLI, logging, and buffer helpers
+├── rpp/
+│   ├── preprocess/                 # RPP input preprocessing and kernels
+│   ├── inference/                  # Model-independent OpenRT wrapper
+│   └── postprocess/                # YOLOv8 decode, compact, and opt_nms
+├── third_party/rpp_nms_opt/        # Project-local optimized NMS implementation
+├── 3rd_party/argparse/             # Command-line parser dependency
+├── tools/validation/               # Model-contract and numerical checks
+├── assets/                         # Sample RGB image and I420 frame
+├── weights/                        # Optional local models; ignored by Git
+├── docs/                           # Public API, design, and performance documents
+├── README.md                       # Build, run, integration, and validation guide
+└── ReleaseNote.md                  # Release history and validation changes
+```
+
+The repository does not distribute or track ONNX models. Building never downloads or verifies a model. Pass an external file with `-m/--model`, or optionally place a local `weights/yolov8s.onnx` for the script fallback. Detailed module contracts are documented under [`rpp/`](rpp/README.md), [`src/yolov8/`](src/yolov8/README.md), and the two workload guides.
 
 ## Demo Guides
 
@@ -235,15 +272,21 @@ For full command-line options and expected output, see the per-demo guides:
               +-----------------------------------+
               | rpp/postprocess/                  |
               | YoloV8Postprocessor               |
-              | transpose [C,N] -> [N,C] -> BF16  |
-              | -> box/class slice -> NMS         |
+              | integrated or split DFL decode    |
+              | -> compact -> opt_nms -> restore  |
               +-----------------+-----------------+
                                 |
                                 v
               +-----------------------------------+
-              | Restore boxes to source image     |
+              | One compact result D2H            |
               | Draw, save, and report latency/FPS|
               +-----------------------------------+
+```
+
+Each measured frame follows one fixed host/device transfer path:
+
+```text
+Host input -- one H2D --> RPP preprocess -> OpenRT inference -> RPP postprocess/opt_nms -- one compact D2H --> Host detections
 ```
 
 ## Key Source Files
@@ -261,7 +304,7 @@ For full command-line options and expected output, see the per-demo guides:
 - `rpp/preprocess/rpp_yolo_preprocessor.h`
   RGB/BGR and I420 input preprocessing wrapper.
 - `rpp/postprocess/rpp_yolov8_postprocessor.h`
-  Fused RPP YOLOv8 transpose, BF16 conversion, box/class slicing, and NMS.
+  SRAM-bounded YOLOv8 DFL decode, candidate compaction, project-local `opt_nms`, and compact result generation.
 
 ## Reusable Components
 
@@ -488,36 +531,73 @@ scripts/benchmark.sh --model /path/to/model.onnx
 
 ## 仓库结构
 
-本节中的链接可跳转到对应详细 README。
+### 应用结构框图
 
-- `CMakeLists.txt`
-  根构建入口，配置共享依赖并构建可复用库和 demo target。
-- `src/perf/`
-  可选 `rpp_perf` trace session 封装。仅在 CMake 使用 `-DYOLO_ENABLE_RPP_PERF=ON` 配置时生效；perf 构建下 demo 会自动把 trace 保存到 `build/trace`。
-- `src/utils/`
-  日志、ONNX parse 辅助、buffer 辅助以及 CLI/路径工具。
-- `src/yolov8/`
-  YOLOv8 专属标签、检测类型、可视化和 pipeline 组合。
-- [`rpp/`](rpp/README.md)
-  面向 RPP 硬件的模块，包括 OpenRT 推理、前处理 kernel/module 和 YOLOv8 后处理。
-- [`rpp/preprocess/`](rpp/preprocess/README.md)
-  RPP 输入格式、letterbox 几何、归一化和内存流说明。
-- [`rpp/postprocess/`](rpp/postprocess/README.md)
-  YOLOv8 输出契约、转置、分数归约和融合 RPP NMS 说明。
-- `demos/`
-  可执行 demo 入口，包括 RGB 图片和 I420 YUV 帧 demo。
-- [`docs/`](docs/README.md)
-  公开项目文档、logo 资源和 API 文档链接。
-- `scripts/`
-  标准构建、运行和 benchmark 命令入口。
-- `assets/`
-  源示例图片和 I420 帧，会复制到 `build/assets/` 用于快速验证。
-- `weights/`
-  仅为空目录占位符；仓库和发布包均不包含 ONNX 文件。
-- `3rd_party/`
-  demo main 使用的 `argparse` header-only 库。
+```text
+                         +-----------------------------+
+                         | scripts/                    |
+                         | 编译、运行和性能测试入口    |
+                         +--------------+--------------+
+                                        |
+                    +-------------------+-------------------+
+                    |                                       |
+                    v                                       v
+        +---------------------------+           +---------------------------+
+        | demos/rgb_image           |           | demos/yuv_frame           |
+        | RGB/BGR 应用入口          |           | I420 应用入口             |
+        +-------------+-------------+           +-------------+-------------+
+                      |                                       |
+                      +-------------------+-------------------+
+                                          |
+                                          v
+                         +----------------+----------------+
+                         | src/yolov8/YoloV8Pipeline       |
+                         | 应用组装与可复用 API            |
+                         +----------------+----------------+
+                                          |
+                                          |
+                                          v
++-------------------------+    +-------------------------+    +-------------------------+
+| rpp/preprocess          | -> | rpp/inference           | -> | rpp/postprocess         |
+| H2D、缩放、letterbox、  |    | 构建并复用内存常驻      |    | DFL 解码、候选压缩、    |
+| 颜色转换、NCHW          |    | OpenRT BF16 engine      |    | opt_nms、紧凑结果 D2H   |
++-------------------------+    +-------------------------+    +------------+------------+
+                                                                          |
+                                                                          v
+                                                         +----------------+----------------+
+                                                         | src/yolov8 可视化与性能报告     |
+                                                         | 绘制、保存、延迟和 FPS          |
+                                                         +---------------------------------+
+```
 
-本仓库不包含 ONNX 模型文件，也不在 Git 中跟踪此类文件。编译过程与模型是否存在无关，不会下载或校验模型。通常通过 `-m/--model` 指定外部模型；为与 YOLOv5 使用方式一致，省略该参数时脚本会尝试使用用户自行放置的 `weights/yolov8s.onnx`。可视化使用 `src/yolov8/labels.cpp` 中内置的 MS COCO 80 类列表；超出该列表的类别显示为 `class_<id>`。
+### 目录结构
+
+```text
+YOLOv8/
+├── CMakeLists.txt                  # 根构建配置
+├── scripts/                        # 编译、运行和 benchmark 命令
+├── demos/
+│   ├── rgb_image/                  # RGB/BGR 可执行程序和指南
+│   └── yuv_frame/                  # I420 可执行程序和指南
+├── src/
+│   ├── yolov8/                     # Pipeline、类型、标签、绘制和报告
+│   ├── perf/                       # 可选 Perfetto trace 集成
+│   └── utils/                      # CLI、日志和 buffer 公共工具
+├── rpp/
+│   ├── preprocess/                 # RPP 输入前处理及 kernel
+│   ├── inference/                  # 模型无关 OpenRT 封装
+│   └── postprocess/                # YOLOv8 解码、压缩和 opt_nms
+├── third_party/rpp_nms_opt/        # 工程内置优化 NMS 实现
+├── 3rd_party/argparse/             # 命令行解析依赖
+├── tools/validation/               # 模型契约和数值验证工具
+├── assets/                         # RGB 示例图片和 I420 示例帧
+├── weights/                        # 可选本地模型，Git 默认忽略
+├── docs/                           # API、设计和性能文档
+├── README.md                       # 编译、运行、集成和验证指南
+└── ReleaseNote.md                  # 发布历史和验证变更
+```
+
+仓库不发布或跟踪 ONNX 模型，编译过程不会下载或校验模型。运行时通过 `-m/--model` 指定外部文件；也可以自行放置本地 `weights/yolov8s.onnx` 作为脚本 fallback。模块详细契约见 [`rpp/`](rpp/README.md)、[`src/yolov8/`](src/yolov8/README.md) 和两个 workload 指南。
 
 ## Demo 指南
 
@@ -662,15 +742,21 @@ build/bin/yolov8_yuv_frame_demo \
               +-----------------------------------+
               | rpp/postprocess/                  |
               | YoloV8Postprocessor               |
-              | transpose [C,N] -> [N,C] -> BF16  |
-              | -> 框/类别切分 -> NMS             |
+              | 集成输出或拆分 DFL 解码            |
+              | -> 候选压缩 -> opt_nms -> 坐标恢复|
               +-----------------+-----------------+
                                 |
                                 v
               +-----------------------------------+
-              | 映射检测框到原图坐标              |
+              | 一次紧凑结果 D2H                  |
               | 绘制、保存并报告 latency/FPS      |
               +-----------------------------------+
+```
+
+每个测量帧遵循固定的 Host/Device 传输路径：
+
+```text
+Host 输入 -- 一次 H2D --> RPP 前处理 -> OpenRT 推理 -> RPP 后处理/opt_nms -- 一次紧凑 D2H --> Host 检测结果
 ```
 
 ## 关键源码
@@ -688,7 +774,7 @@ build/bin/yolov8_yuv_frame_demo \
 - `rpp/preprocess/rpp_yolo_preprocessor.h`
   RGB/BGR 和 I420 输入前处理封装。
 - `rpp/postprocess/rpp_yolov8_postprocessor.h`
-  融合的 RPP YOLOv8 转置、BF16 转换、框/类别切分和 NMS 后处理。
+  受 SRAM 边界约束的 YOLOv8 DFL 解码、候选压缩、工程内置 `opt_nms` 和紧凑结果生成。
 
 ## 可复用组件
 
