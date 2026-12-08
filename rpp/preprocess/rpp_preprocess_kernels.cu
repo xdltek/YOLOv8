@@ -88,6 +88,59 @@ __global__ void letterbox_resize_norm_i420_kernel(const unsigned char* y_base,
     int dst_idx = output_plane * output_width * output_height + y * output_width + x;
     output[dst_idx] = normalized;
 }
+
+#define DEFINE_I420_CHANNEL_KERNEL(kernel_name, channel_expression)                 \
+__global__ void kernel_name(                                                       \
+    const unsigned char* y_base, const unsigned char* u_base,                      \
+    const unsigned char* v_base, int input_width, int input_height,                \
+    float* output, int output_width, int resized_width, int resized_height,        \
+    int pad_left, int pad_top, int content_only)                                   \
+{                                                                                  \
+    int x = blockIdx.x * blockDim.x + threadIdx.x;                                 \
+    int y = blockIdx.y * blockDim.y + threadIdx.y;                                 \
+    float scale_x = static_cast<float>(input_width) /                              \
+                    static_cast<float>(resized_width);                             \
+    float scale_y = static_cast<float>(input_height) /                            \
+                    static_cast<float>(resized_height);                            \
+    int sample_x = x;                                                              \
+    int sample_y = y;                                                              \
+    short inside = 1;                                                              \
+    if (content_only == 0) {                                                       \
+        int rel_x = x - pad_left;                                                  \
+        int rel_y = y - pad_top;                                                   \
+        inside = static_cast<short>((rel_x >= 0) & (rel_x < resized_width) &       \
+                                    (rel_y >= 0) & (rel_y < resized_height));       \
+        sample_x = rpp_min(rpp_max(rel_x, 0), resized_width - 1);                  \
+        sample_y = rpp_min(rpp_max(rel_y, 0), resized_height - 1);                 \
+    }                                                                              \
+    constexpr float kCenterBoundaryGuard = 1.0e-4f;                               \
+    int sx = static_cast<int>((static_cast<float>(sample_x) + 0.5f) * scale_x +   \
+                              kCenterBoundaryGuard);                               \
+    int sy = static_cast<int>((static_cast<float>(sample_y) + 0.5f) * scale_y +   \
+                              kCenterBoundaryGuard);                               \
+    sx = rpp_min(rpp_max(sx, 0), input_width - 1);                                 \
+    sy = rpp_min(rpp_max(sy, 0), input_height - 1);                                \
+    int uv_width = input_width / 2;                                                \
+    int y_offset = sy * input_width + sx;                                          \
+    int uv_offset = (sy / 2) * uv_width + (sx / 2);                               \
+    int c = static_cast<int>(y_base[y_offset]) - 16;                               \
+    int d = static_cast<int>(u_base[uv_offset]) - 128;                             \
+    int e = static_cast<int>(v_base[uv_offset]) - 128;                             \
+    int c298 = 298 * c;                                                            \
+    int value = channel_expression;                                                \
+    value = rpp_min(rpp_max(value, 0), 255);                                       \
+    float resized_value = static_cast<float>(value) * (1.0f / 255.0f);             \
+    output[y * output_width + x] = rpp_select(0.0f, resized_value, inside);        \
+}
+
+DEFINE_I420_CHANNEL_KERNEL(
+    letterbox_resize_norm_i420_r_kernel, (c298 + 409 * e + 128) >> 8)
+DEFINE_I420_CHANNEL_KERNEL(
+    letterbox_resize_norm_i420_g_kernel, (c298 - 100 * d - 208 * e + 128) >> 8)
+DEFINE_I420_CHANNEL_KERNEL(
+    letterbox_resize_norm_i420_b_kernel, (c298 + 516 * d + 128) >> 8)
+
+#undef DEFINE_I420_CHANNEL_KERNEL
 /**
  * @brief Clear one NCHW float tensor before a content-only launch fills the resized area.
  */
@@ -186,6 +239,42 @@ __global__ void letterbox_resize_norm_chw_kernel(const unsigned char* input,
     output[dst_idx] = normalized;
 }
 
+void launch_partitioned_i420_channel(
+    rtStream_t stream,
+    dim3 grid,
+    dim3 block,
+    const unsigned char* y_base,
+    const unsigned char* u_base,
+    const unsigned char* v_base,
+    int input_width,
+    int input_height,
+    float* output,
+    int output_width,
+    int resized_width,
+    int resized_height,
+    int pad_left,
+    int pad_top,
+    int content_only,
+    int output_channel)
+{
+    if (output_channel == 0) {
+        letterbox_resize_norm_i420_r_kernel<<<grid, block, 0, stream>>>(
+            y_base, u_base, v_base, input_width, input_height, output,
+            output_width, resized_width, resized_height,
+            pad_left, pad_top, content_only);
+    } else if (output_channel == 1) {
+        letterbox_resize_norm_i420_g_kernel<<<grid, block, 0, stream>>>(
+            y_base, u_base, v_base, input_width, input_height, output,
+            output_width, resized_width, resized_height,
+            pad_left, pad_top, content_only);
+    } else {
+        letterbox_resize_norm_i420_b_kernel<<<grid, block, 0, stream>>>(
+            y_base, u_base, v_base, input_width, input_height, output,
+            output_width, resized_width, resized_height,
+            pad_left, pad_top, content_only);
+    }
+}
+
 /**
  * @brief Launch the I420-to-NCHW preprocessing kernel for one frame.
  */
@@ -236,39 +325,33 @@ void launch_letterbox_resize_norm_i420_to_nchw_f32(rtStream_t stream,
                                 static_cast<size_t>(pad_top) * static_cast<size_t>(output_width) +
                                 static_cast<size_t>(pad_left);
 
-        letterbox_resize_norm_i420_kernel<<<blocksPerGrid, threadsPerBlock, 0, stream>>>(
-            y_base,
-            u_base,
-            v_base,
-            input_width,
-            input_height,
-            content_output,
-            output_width,
-            output_height,
-            resized_width,
-            resized_height,
-            0,
-            0,
-            1,
-            output_channel);
+        if (output_channel >= 0) {
+            launch_partitioned_i420_channel(
+                stream, blocksPerGrid, threadsPerBlock,
+                y_base, u_base, v_base, input_width, input_height,
+                content_output, output_width, resized_width, resized_height,
+                0, 0, 1, output_channel);
+        } else {
+            letterbox_resize_norm_i420_kernel<<<blocksPerGrid, threadsPerBlock, 0, stream>>>(
+                y_base, u_base, v_base, input_width, input_height, content_output,
+                output_width, output_height, resized_width, resized_height,
+                0, 0, 1, output_channel);
+        }
         return;
     }
 
-    letterbox_resize_norm_i420_kernel<<<blocksPerGrid, threadsPerBlock, 0, stream>>>(
-        y_base,
-        u_base,
-        v_base,
-        input_width,
-        input_height,
-        output,
-        output_width,
-        output_height,
-        resized_width,
-        resized_height,
-        pad_left,
-        pad_top,
-        0,
-        output_channel);
+    if (output_channel >= 0) {
+        launch_partitioned_i420_channel(
+            stream, blocksPerGrid, threadsPerBlock,
+            y_base, u_base, v_base, input_width, input_height,
+            output, output_width, resized_width, resized_height,
+            pad_left, pad_top, 0, output_channel);
+    } else {
+        letterbox_resize_norm_i420_kernel<<<blocksPerGrid, threadsPerBlock, 0, stream>>>(
+            y_base, u_base, v_base, input_width, input_height, output,
+            output_width, output_height, resized_width, resized_height,
+            pad_left, pad_top, 0, output_channel);
+    }
 }
 /**
  * @brief Launch the HWC RGB/BGR-to-NCHW preprocessing kernel for one image.
