@@ -355,7 +355,7 @@ For a new YOLOv8-style application:
 - Release qualification covers the static COCO80 detection contracts listed under [Validated Models](#validated-models). Dynamic shapes, non-detection tasks, custom-class heads, and unlisted resolutions require separate validation.
 - Supported output heads contain four pixel-space `xywh` channels followed by class scores, without embedded NMS.
 - The repository does not distribute, download, or verify ONNX model files.
-- BF16 inference can move low-confidence detections across the configured `0.25` threshold. Functional checks therefore compare detections with the FP32 reference and document threshold-boundary differences; dataset-level mAP validation is required before claiming statistical accuracy equivalence.
+- BF16 inference can move low-confidence detections across the configured `0.25` threshold. See [Validated Models](#validated-models) for the sample regression checks. Dataset-level accuracy equivalence requires an mAP evaluation.
 - Reported performance is reference validation data. Revalidate it on the target hardware and software stack.
 
 ## Troubleshooting
@@ -368,49 +368,72 @@ For a new YOLOv8-style application:
 
 ## Validated Models
 
-### SDK 1.6.12.1 validation on branch 1.6.12
+### SDK 1.6.12.1 validation matrix
 
-The release matrix covers static, simplified COCO80 YOLOv8n/s/m/l/x detection models at 640×640, 1280×1024, 1920×1088, and 2560×1440. Large profiles expose the three regression and three class planes before the final integrated detect output. The tensor-shape planner selects one, two, or three in-memory engines and preserves the complete live DAG frontier in device DDR. The three-engine path is selected for YOLOv8x at 2560×1440; other verified profiles use the smallest passing plan. No intermediate tensor returns to Host. Preprocessing clears only the actual letterbox padding bands before writing the resized content. RPP retains all three class planes in one bounded SRAM workspace, applies the class-confidence threshold and stable index scan, decodes DFL only for qualified rows, and packs all three scales before project-local `opt_nms`. Preprocessing and postprocessing keep each planned SRAM workspace within 22 MiB, with one input H2D and one compact-result D2H per frame. The customer ONNX file is not rewritten.
+Validation covers static, simplified COCO80 YOLOv8n/s/m/l/x detection models at four fixed input resolutions. The 640×640 profile uses the integrated detection output. Larger profiles expose regression and class planes from three scales for RPP candidate filtering, DFL decode, packing, and project-local `opt_nms`. Split heads generate result records from the selected indices after NMS.
 
-| Model family | Input tensor | ONNX output | RGB validation | I420 validation | Status |
-|---|---|---|---|---|---|
-| YOLOv8n/s/m/l/x | `[1,3,640,640]` | `[1,84,8400]` | 20 measured frames, non-empty detections, rendered output | Functional result check | PASS |
-| YOLOv8n/s/m/l/x | `[1,3,1024,1280]` | `[1,84,26880]` | 20 measured frames, non-empty detections, rendered output | Functional result check | PASS |
-| YOLOv8n/s/m/l/x | `[1,3,1088,1920]` | `[1,84,42840]` | 20 measured frames, non-empty detections, rendered output | Functional result check | PASS |
-| YOLOv8n/s/m/l/x | `[1,3,1440,2560]` | `[1,84,75600]` | 20 measured frames, non-empty detections, rendered output | Functional result and FP32-reference check | PASS |
+| Model family | Input tensor | ONNX output | RGB | I420 |
+|---|---|---|:---:|:---:|
+| YOLOv8n/s/m/l/x | `[1,3,640,640]` | `[1,84,8400]` | PASS | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1024,1280]` | `[1,84,26880]` | PASS | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1088,1920]` | `[1,84,42840]` | PASS | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1440,2560]` | `[1,84,75600]` | PASS | PASS |
 
-All 20 model profiles completed RGB and I420 inference, for 40/40 successful workload combinations without an SRAM or queue failure. Each RGB profile completed one warmup plus 20 measured frames and produced non-empty detections and a rendered result. The supplied I420 frame also produced the expected rendered result for every profile; YOLOv8m at 2560×1440 produced zero detections in both the application and FP32 reference. The first 30 RGB/I420 detection JSON files remained byte-identical to the accepted selected-only DFL baseline at commit `15aea8e`; frozen 1920×1088 YOLOv8n RGB/I420 results also remain byte-identical to commit `8f93c25`.
+All 20 models passed on both RGB and I420, for 40 workload combinations. Model input tensors, raw inference outputs, detection JSON, and rendered images were byte-identical to the OpenRT baseline before this postprocessing optimization. Replaying fixed inference tensors also confirmed identical classes, confidence scores, box coordinates, and output order. The equivalence check covers the supplied samples. Dataset-level mAP requires separate evaluation. Both builds returned zero detections for YOLOv8m 2560×1440 I420.
 
-Comparison with FP32 ONNX Runtime found several low-confidence differences near the `0.25` threshold; retained raw-output diagnostics locate those differences in BF16 inference before DFL decode and NMS. At 2560×1440, YOLOv8x RGB matched all 13 FP32 detections at `score >= 0.30` with minimum IoU 0.9715; at the runtime threshold of 0.25, one additional BF16 boundary detection was present. The I420 result matched FP32 at `score >= 0.35`; the FP32-only second detection had confidence 0.3179. These single-input checks are accepted as the functional delivery gate for this release. Dataset-level mAP remains the required gate for any statistical accuracy-equivalence claim.
+Measurements use SDK 1.6.12.1 with the RPP clock at 920 MHz, the default FP32 input binding, BF16 OpenRT inference, and Perfetto disabled. The decoded RGB sample is 1023×687 and the I420 sample is 1280×720. Each result is the average of 20 measured frames after one full-pipeline warmup.
 
 #### SDK 1.6.12.1 RGB performance
 
-| Model | Preprocess | Model | Postprocess | End-to-end | End-to-end FPS | OpenRT model FPS | Accelerator compute FPS |
+| Model | Preprocess | OpenRT inference | Postprocess | End-to-end | End-to-end FPS | OpenRT model FPS | Accelerator compute FPS |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| YOLOv8n 640×640 | 1.077 ms | 3.307 ms | 6.139 ms | 13.248 ms | 75.485 | 302.384 | 95.030 |
-| YOLOv8s 640×640 | 1.078 ms | 5.178 ms | 6.188 ms | 15.201 ms | 65.783 | 193.128 | 80.360 |
-| YOLOv8m 640×640 | 1.075 ms | 13.775 ms | 6.388 ms | 23.998 ms | 41.671 | 72.597 | 47.085 |
-| YOLOv8l 640×640 | 1.074 ms | 23.668 ms | 6.476 ms | 34.034 ms | 29.383 | 42.251 | 32.033 |
-| YOLOv8x 640×640 | 1.072 ms | 39.357 ms | 6.426 ms | 49.677 ms | 20.130 | 25.408 | 21.342 |
-| YOLOv8n 1280×1024 | 2.738 ms | 9.593 ms | 10.581 ms | 25.748 ms | 38.838 | 104.245 | 43.645 |
-| YOLOv8s 1280×1024 | 2.742 ms | 19.268 ms | 10.675 ms | 35.558 ms | 28.123 | 51.900 | 30.595 |
-| YOLOv8m 1280×1024 | 2.750 ms | 48.947 ms | 10.679 ms | 65.288 ms | 15.317 | 20.430 | 16.032 |
-| YOLOv8l 1280×1024 | 2.754 ms | 80.671 ms | 10.792 ms | 97.126 ms | 10.296 | 12.396 | 10.614 |
-| YOLOv8x 1280×1024 | 2.740 ms | 133.396 ms | 10.862 ms | 149.866 ms | 6.673 | 7.496 | 6.803 |
-| YOLOv8n 1920×1088 | 4.345 ms | 16.449 ms | 11.382 ms | 35.088 ms | 28.500 | 60.793 | 31.079 |
-| YOLOv8s 1920×1088 | 4.344 ms | 30.709 ms | 11.542 ms | 49.460 ms | 20.218 | 32.563 | 21.462 |
-| YOLOv8m 1920×1088 | 4.349 ms | 79.761 ms | 11.406 ms | 98.464 ms | 10.156 | 12.537 | 10.469 |
-| YOLOv8l 1920×1088 | 4.343 ms | 136.581 ms | 11.520 ms | 155.386 ms | 6.436 | 7.322 | 6.560 |
-| YOLOv8x 1920×1088 | 4.356 ms | 224.583 ms | 11.643 ms | 243.501 ms | 4.107 | 4.453 | 4.157 |
-| YOLOv8n 2560×1440 | 6.714 ms | 33.300 ms | 12.732 ms | 55.653 ms | 17.968 | 30.030 | 18.959 |
-| YOLOv8s 2560×1440 | 6.692 ms | 61.715 ms | 12.664 ms | 84.045 ms | 11.898 | 16.204 | 12.335 |
-| YOLOv8m 2560×1440 | 6.729 ms | 154.089 ms | 12.779 ms | 176.574 ms | 5.663 | 6.490 | 5.760 |
-| YOLOv8l 2560×1440 | 6.831 ms | 253.564 ms | 14.747 ms | 278.893 ms | 3.586 | 3.944 | 3.634 |
-| YOLOv8x 2560×1440 | 6.756 ms | 412.178 ms | 15.610 ms | 438.413 ms | 2.281 | 2.426 | 2.301 |
+| YOLOv8n 640×640 | 0.488 ms | 3.326 ms | 2.389 ms | 8.741 ms | 114.410 | 300.661 | 161.212 |
+| YOLOv8s 640×640 | 0.492 ms | 5.118 ms | 2.467 ms | 10.635 ms | 94.033 | 195.402 | 123.808 |
+| YOLOv8m 640×640 | 0.492 ms | 13.730 ms | 2.725 ms | 19.742 ms | 50.653 | 72.832 | 59.004 |
+| YOLOv8l 640×640 | 0.495 ms | 23.677 ms | 2.733 ms | 29.677 ms | 33.696 | 42.235 | 37.168 |
+| YOLOv8x 640×640 | 0.485 ms | 39.367 ms | 2.728 ms | 45.320 ms | 22.065 | 25.402 | 23.486 |
+| YOLOv8n 1280×1024 | 0.961 ms | 9.513 ms | 4.173 ms | 17.158 ms | 58.280 | 105.116 | 68.273 |
+| YOLOv8s 1280×1024 | 0.957 ms | 19.316 ms | 4.339 ms | 27.367 ms | 36.540 | 51.769 | 40.631 |
+| YOLOv8m 1280×1024 | 0.960 ms | 48.940 ms | 4.466 ms | 57.126 ms | 17.505 | 20.433 | 18.394 |
+| YOLOv8l 1280×1024 | 0.963 ms | 80.700 ms | 4.467 ms | 88.905 ms | 11.248 | 12.392 | 11.610 |
+| YOLOv8x 1280×1024 | 0.967 ms | 133.433 ms | 4.494 ms | 141.646 ms | 7.060 | 7.494 | 7.200 |
+| YOLOv8n 1920×1088 | 2.988 ms | 16.473 ms | 4.986 ms | 27.140 ms | 36.846 | 60.704 | 40.903 |
+| YOLOv8s 1920×1088 | 2.989 ms | 30.734 ms | 5.024 ms | 41.528 ms | 24.080 | 32.537 | 25.808 |
+| YOLOv8m 1920×1088 | 2.986 ms | 79.754 ms | 5.175 ms | 90.754 ms | 11.019 | 12.539 | 11.375 |
+| YOLOv8l 1920×1088 | 2.984 ms | 136.589 ms | 5.227 ms | 147.635 ms | 6.773 | 7.321 | 6.906 |
+| YOLOv8x 1920×1088 | 2.994 ms | 224.611 ms | 5.148 ms | 235.601 ms | 4.244 | 4.452 | 4.296 |
+| YOLOv8n 2560×1440 | 4.737 ms | 33.461 ms | 6.480 ms | 47.546 ms | 21.032 | 29.885 | 22.382 |
+| YOLOv8s 2560×1440 | 4.741 ms | 61.738 ms | 6.690 ms | 75.983 ms | 13.161 | 16.198 | 13.667 |
+| YOLOv8m 2560×1440 | 4.742 ms | 154.071 ms | 6.692 ms | 168.332 ms | 5.941 | 6.491 | 6.042 |
+| YOLOv8l 2560×1440 | 4.734 ms | 253.405 ms | 6.532 ms | 267.527 ms | 3.738 | 3.946 | 3.778 |
+| YOLOv8x 2560×1440 | 4.750 ms | 411.610 ms | 6.507 ms | 425.773 ms | 2.349 | 2.429 | 2.365 |
 
-Each result is the average of 20 measured RGB frames after one complete-pipeline warmup. Engine construction and visualization are excluded. H2D, preprocessing, model, postprocessing, and D2H stage times use timing-enabled RPP runtime events on the execution stream. End-to-end time uses a Host monotonic clock and includes the single H2D, all RPP/OpenRT processing, the single compact D2H, host result parsing, and runtime submission overhead. `OpenRT model FPS` is calculated from model execution only. `Accelerator compute FPS` covers RPP preprocessing, model execution, and RPP postprocessing while excluding Host/Device boundary transfers and host work.
+#### SDK 1.6.12.1 I420 performance
 
-These values are reference measurements from the qualified RPP environment running SDK 1.6.12.1 with Perfetto file tracing disabled. Revalidate on the target accelerator, driver, firmware, and operating conditions before deployment sizing.
+| Model | Preprocess | OpenRT inference | Postprocess | End-to-end | End-to-end FPS | OpenRT model FPS | Accelerator compute FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| YOLOv8n 640×640 | 0.672 ms | 3.278 ms | 2.400 ms | 8.477 ms | 117.968 | 305.027 | 157.480 |
+| YOLOv8s 640×640 | 0.673 ms | 5.105 ms | 2.497 ms | 10.269 ms | 97.378 | 195.900 | 120.861 |
+| YOLOv8m 640×640 | 0.672 ms | 13.529 ms | 2.691 ms | 19.154 ms | 52.207 | 73.916 | 59.200 |
+| YOLOv8l 640×640 | 0.676 ms | 23.579 ms | 2.783 ms | 29.307 ms | 34.121 | 42.410 | 36.984 |
+| YOLOv8x 640×640 | 0.670 ms | 39.246 ms | 2.692 ms | 44.897 ms | 22.273 | 25.480 | 23.470 |
+| YOLOv8n 1280×1024 | 1.167 ms | 9.432 ms | 4.205 ms | 16.891 ms | 59.205 | 106.016 | 67.545 |
+| YOLOv8s 1280×1024 | 1.171 ms | 19.111 ms | 4.253 ms | 26.852 ms | 37.241 | 52.326 | 40.758 |
+| YOLOv8m 1280×1024 | 1.168 ms | 48.742 ms | 4.212 ms | 56.321 ms | 17.756 | 20.516 | 18.477 |
+| YOLOv8l 1280×1024 | 1.167 ms | 80.494 ms | 4.318 ms | 88.206 ms | 11.337 | 12.423 | 11.631 |
+| YOLOv8x 1280×1024 | 1.159 ms | 133.057 ms | 4.405 ms | 140.847 ms | 7.100 | 7.516 | 7.214 |
+| YOLOv8n 1920×1088 | 3.186 ms | 16.389 ms | 5.066 ms | 26.888 ms | 37.191 | 61.015 | 40.583 |
+| YOLOv8s 1920×1088 | 3.190 ms | 30.640 ms | 5.068 ms | 41.149 ms | 24.302 | 32.637 | 25.708 |
+| YOLOv8m 1920×1088 | 3.188 ms | 79.705 ms | 5.152 ms | 90.288 ms | 11.076 | 12.546 | 11.358 |
+| YOLOv8l 1920×1088 | 3.186 ms | 136.265 ms | 5.193 ms | 146.881 ms | 6.808 | 7.339 | 6.914 |
+| YOLOv8x 1920×1088 | 3.184 ms | 224.242 ms | 5.254 ms | 234.894 ms | 4.257 | 4.459 | 4.298 |
+| YOLOv8n 2560×1440 | 2.566 ms | 33.353 ms | 6.684 ms | 44.891 ms | 22.276 | 29.982 | 23.473 |
+| YOLOv8s 2560×1440 | 2.577 ms | 61.622 ms | 6.351 ms | 72.912 ms | 13.715 | 16.228 | 14.174 |
+| YOLOv8m 2560×1440 | 2.573 ms | 154.092 ms | 6.291 ms | 165.235 ms | 6.052 | 6.490 | 6.137 |
+| YOLOv8l 2560×1440 | 2.564 ms | 252.715 ms | 6.433 ms | 264.086 ms | 3.787 | 3.957 | 3.821 |
+| YOLOv8x 2560×1440 | 2.563 ms | 411.270 ms | 6.550 ms | 422.689 ms | 2.366 | 2.431 | 2.379 |
+
+End-to-end timing spans input transfer through host result parsing, including H2D, preprocessing, inference, postprocessing, compact-result D2H, and runtime overhead. Engine construction and visualization run outside the timed interval. OpenRT model FPS uses inference time. Accelerator compute FPS uses the sum of preprocessing, inference, and postprocessing.
 
 ## Appendix: Export ONNX From a PT Model
 
@@ -845,7 +868,7 @@ Host 输入 -- 一次 H2D --> device DDR -> SRAM 内 RPP 前处理 -> OpenRT SRA
 - 发布资格验证范围仅覆盖[已验证模型](#已验证模型)中列出的静态 COCO80 检测合同；动态 shape、非检测任务、自定义类别 head 和未列出的分辨率需要单独验证。
 - 支持的输出 head 由 4 个像素坐标 `xywh` 通道和类别分数组成，不包含内嵌 NMS。
 - 仓库不分发、下载或校验 ONNX 模型文件。
-- BF16 推理可能使低置信度目标跨越当前 `0.25` 阈值。发布检查中所有验证规格均产生非空检测，但在声明与 FP32 ONNX Runtime 具备统计意义上的精度等价前，仍需完成数据集级 mAP 验证。
+- BF16 推理可能使低置信度目标跨越当前 `0.25` 阈值。样例回归结果见[已验证模型](#已验证模型)。统计意义上的精度等价需要数据集级 mAP 评估。
 - 文档中的性能数据为参考验证结果，请在目标硬件和软件栈上重新验证。
 
 ## 故障排查
@@ -858,49 +881,72 @@ Host 输入 -- 一次 H2D --> device DDR -> SRAM 内 RPP 前处理 -> OpenRT SRA
 
 ## 已验证模型
 
-### SDK 1.6.12.1 在 1.6.12 分支的验证
+### SDK 1.6.12.1 验证矩阵
 
-发布矩阵覆盖 640×640、1280×1024、1920×1088 和 2560×1440 下的静态、简化 COCO80 YOLOv8n/s/m/l/x 检测模型。大分辨率规格会在最终集成检测输出前导出三路 regression 和三路 class 平面。基于 tensor shape 的规划器自动选择一、二或三个内存 engine，并在 device DDR 中保留完整活跃 DAG frontier。2560×1440 的 YOLOv8x 使用三个 engine，其他已验证规格使用能够通过的最小方案；中间 tensor 不返回 Host。前处理只清零实际 letterbox padding 区域。RPP 在有界 SRAM workspace 中保留三路 class plane，完成类别置信度筛选和稳定索引扫描，仅对命中行执行 DFL 解码，再进入工程内置 `opt_nms`。前后处理规划 workspace 均不超过 22 MiB，每帧仅执行一次输入 H2D 和一次紧凑结果 D2H，且不会改写客户 ONNX 文件。
+验证覆盖四种固定输入分辨率的静态、简化 COCO80 YOLOv8n/s/m/l/x 检测模型。640×640 使用集成检测输出。较大分辨率的执行计划提供三个尺度的回归和类别平面，由 RPP 完成候选筛选、DFL 解码、候选打包与工程内置 `opt_nms`。拆分检测头在 NMS 后根据选中索引生成结果记录。
 
-| 模型系列 | 输入 tensor | ONNX 输出 | RGB 验证 | I420 验证 | 状态 |
-|---|---|---|---|---|---|
-| YOLOv8n/s/m/l/x | `[1,3,640,640]` | `[1,84,8400]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果检查 | PASS |
-| YOLOv8n/s/m/l/x | `[1,3,1024,1280]` | `[1,84,26880]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果检查 | PASS |
-| YOLOv8n/s/m/l/x | `[1,3,1088,1920]` | `[1,84,42840]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果检查 | PASS |
-| YOLOv8n/s/m/l/x | `[1,3,1440,2560]` | `[1,84,75600]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果和 FP32 参考检查 | PASS |
+| 模型系列 | 输入张量 | ONNX 输出 | RGB | I420 |
+|---|---|---|:---:|:---:|
+| YOLOv8n/s/m/l/x | `[1,3,640,640]` | `[1,84,8400]` | PASS | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1024,1280]` | `[1,84,26880]` | PASS | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1088,1920]` | `[1,84,42840]` | PASS | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1440,2560]` | `[1,84,75600]` | PASS | PASS |
 
-20 个模型规格均完成 RGB 和 I420 推理，共 40/40 个 workload 组合成功运行，未发生 SRAM 或 Queue 错误。每个 RGB 规格都完成一次 warmup 和 20 帧正式测量，并产生非空检测和绘制结果。所提供 I420 帧在所有规格下也成功输出绘制结果；2560×1440 YOLOv8m 在应用和 FP32 参考中均为零检测。前 30 个 RGB/I420 检测 JSON 均与提交 `15aea8e` 的已接受 selected-only DFL 基线逐字节一致，冻结的 1920×1088 YOLOv8n RGB/I420 结果也继续与提交 `8f93c25` 逐字节一致。
+全部 20 个模型在 RGB 和 I420 上通过，共 40 组。与本次后处理优化前的 OpenRT 基线相比，模型输入张量、原始推理输出、检测 JSON 和可视化图均逐字节一致。固定推理张量的重复回放也验证了类别、置信度、框坐标和输出顺序一致。结果一致性覆盖所附样例，数据集级 mAP 需要单独评估。 YOLOv8m 2560×1440 I420 样例在两个版本中均返回零个检测。
 
-与 FP32 ONNX Runtime 对比时，少数低置信度目标在 `0.25` 阈值附近存在差异；保留的原始输出诊断表明差异产生于 BF16 推理阶段，早于 DFL 解码和 NMS。2560×1440 YOLOv8x RGB 在 `score >= 0.30` 时与 FP32 的 13 个检测全部匹配，最小 IoU 为 0.9715；在 0.25 运行阈值下，BF16 多出一个阈值边界检测。I420 结果在 `score >= 0.35` 时与 FP32 匹配；FP32 独有的第二个检测置信度为 0.3179。本版本接受上述单图检查作为功能交付门槛；如需声明统计意义上的精度等价，仍须完成数据集级 mAP 验证。
+在 SDK 1.6.12.1、RPP 920 MHz 上测试。使用默认 FP32 输入绑定和 BF16 OpenRT 推理，关闭 Perfetto。RGB 样例解码后为 1023×687，I420 样例为 1280×720。每项延迟为完整流水线热身 1 帧后正式测量 20 帧的平均值。
 
 #### SDK 1.6.12.1 RGB 性能
 
-| 模型 | 前处理 | 模型 | 后处理 | 端到端 | 端到端 FPS | OpenRT 模型 FPS | 加速计算 FPS |
+| 模型 | 前处理 | OpenRT 推理 | 后处理 | 端到端 | 端到端 FPS | OpenRT 模型 FPS | 加速计算 FPS |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| YOLOv8n 640×640 | 1.077 ms | 3.307 ms | 6.139 ms | 13.248 ms | 75.485 | 302.384 | 95.030 |
-| YOLOv8s 640×640 | 1.078 ms | 5.178 ms | 6.188 ms | 15.201 ms | 65.783 | 193.128 | 80.360 |
-| YOLOv8m 640×640 | 1.075 ms | 13.775 ms | 6.388 ms | 23.998 ms | 41.671 | 72.597 | 47.085 |
-| YOLOv8l 640×640 | 1.074 ms | 23.668 ms | 6.476 ms | 34.034 ms | 29.383 | 42.251 | 32.033 |
-| YOLOv8x 640×640 | 1.072 ms | 39.357 ms | 6.426 ms | 49.677 ms | 20.130 | 25.408 | 21.342 |
-| YOLOv8n 1280×1024 | 2.738 ms | 9.593 ms | 10.581 ms | 25.748 ms | 38.838 | 104.245 | 43.645 |
-| YOLOv8s 1280×1024 | 2.742 ms | 19.268 ms | 10.675 ms | 35.558 ms | 28.123 | 51.900 | 30.595 |
-| YOLOv8m 1280×1024 | 2.750 ms | 48.947 ms | 10.679 ms | 65.288 ms | 15.317 | 20.430 | 16.032 |
-| YOLOv8l 1280×1024 | 2.754 ms | 80.671 ms | 10.792 ms | 97.126 ms | 10.296 | 12.396 | 10.614 |
-| YOLOv8x 1280×1024 | 2.740 ms | 133.396 ms | 10.862 ms | 149.866 ms | 6.673 | 7.496 | 6.803 |
-| YOLOv8n 1920×1088 | 4.345 ms | 16.449 ms | 11.382 ms | 35.088 ms | 28.500 | 60.793 | 31.079 |
-| YOLOv8s 1920×1088 | 4.344 ms | 30.709 ms | 11.542 ms | 49.460 ms | 20.218 | 32.563 | 21.462 |
-| YOLOv8m 1920×1088 | 4.349 ms | 79.761 ms | 11.406 ms | 98.464 ms | 10.156 | 12.537 | 10.469 |
-| YOLOv8l 1920×1088 | 4.343 ms | 136.581 ms | 11.520 ms | 155.386 ms | 6.436 | 7.322 | 6.560 |
-| YOLOv8x 1920×1088 | 4.356 ms | 224.583 ms | 11.643 ms | 243.501 ms | 4.107 | 4.453 | 4.157 |
-| YOLOv8n 2560×1440 | 6.714 ms | 33.300 ms | 12.732 ms | 55.653 ms | 17.968 | 30.030 | 18.959 |
-| YOLOv8s 2560×1440 | 6.692 ms | 61.715 ms | 12.664 ms | 84.045 ms | 11.898 | 16.204 | 12.335 |
-| YOLOv8m 2560×1440 | 6.729 ms | 154.089 ms | 12.779 ms | 176.574 ms | 5.663 | 6.490 | 5.760 |
-| YOLOv8l 2560×1440 | 6.831 ms | 253.564 ms | 14.747 ms | 278.893 ms | 3.586 | 3.944 | 3.634 |
-| YOLOv8x 2560×1440 | 6.756 ms | 412.178 ms | 15.610 ms | 438.413 ms | 2.281 | 2.426 | 2.301 |
+| YOLOv8n 640×640 | 0.488 ms | 3.326 ms | 2.389 ms | 8.741 ms | 114.410 | 300.661 | 161.212 |
+| YOLOv8s 640×640 | 0.492 ms | 5.118 ms | 2.467 ms | 10.635 ms | 94.033 | 195.402 | 123.808 |
+| YOLOv8m 640×640 | 0.492 ms | 13.730 ms | 2.725 ms | 19.742 ms | 50.653 | 72.832 | 59.004 |
+| YOLOv8l 640×640 | 0.495 ms | 23.677 ms | 2.733 ms | 29.677 ms | 33.696 | 42.235 | 37.168 |
+| YOLOv8x 640×640 | 0.485 ms | 39.367 ms | 2.728 ms | 45.320 ms | 22.065 | 25.402 | 23.486 |
+| YOLOv8n 1280×1024 | 0.961 ms | 9.513 ms | 4.173 ms | 17.158 ms | 58.280 | 105.116 | 68.273 |
+| YOLOv8s 1280×1024 | 0.957 ms | 19.316 ms | 4.339 ms | 27.367 ms | 36.540 | 51.769 | 40.631 |
+| YOLOv8m 1280×1024 | 0.960 ms | 48.940 ms | 4.466 ms | 57.126 ms | 17.505 | 20.433 | 18.394 |
+| YOLOv8l 1280×1024 | 0.963 ms | 80.700 ms | 4.467 ms | 88.905 ms | 11.248 | 12.392 | 11.610 |
+| YOLOv8x 1280×1024 | 0.967 ms | 133.433 ms | 4.494 ms | 141.646 ms | 7.060 | 7.494 | 7.200 |
+| YOLOv8n 1920×1088 | 2.988 ms | 16.473 ms | 4.986 ms | 27.140 ms | 36.846 | 60.704 | 40.903 |
+| YOLOv8s 1920×1088 | 2.989 ms | 30.734 ms | 5.024 ms | 41.528 ms | 24.080 | 32.537 | 25.808 |
+| YOLOv8m 1920×1088 | 2.986 ms | 79.754 ms | 5.175 ms | 90.754 ms | 11.019 | 12.539 | 11.375 |
+| YOLOv8l 1920×1088 | 2.984 ms | 136.589 ms | 5.227 ms | 147.635 ms | 6.773 | 7.321 | 6.906 |
+| YOLOv8x 1920×1088 | 2.994 ms | 224.611 ms | 5.148 ms | 235.601 ms | 4.244 | 4.452 | 4.296 |
+| YOLOv8n 2560×1440 | 4.737 ms | 33.461 ms | 6.480 ms | 47.546 ms | 21.032 | 29.885 | 22.382 |
+| YOLOv8s 2560×1440 | 4.741 ms | 61.738 ms | 6.690 ms | 75.983 ms | 13.161 | 16.198 | 13.667 |
+| YOLOv8m 2560×1440 | 4.742 ms | 154.071 ms | 6.692 ms | 168.332 ms | 5.941 | 6.491 | 6.042 |
+| YOLOv8l 2560×1440 | 4.734 ms | 253.405 ms | 6.532 ms | 267.527 ms | 3.738 | 3.946 | 3.778 |
+| YOLOv8x 2560×1440 | 4.750 ms | 411.610 ms | 6.507 ms | 425.773 ms | 2.349 | 2.429 | 2.365 |
 
-每项结果均为完整 pipeline warmup 1 次后正式测量 20 帧 RGB 的平均值，不包含 engine 构建和可视化。H2D、前处理、模型、后处理和 D2H 阶段均使用执行流上的 RPP timing event 统计。端到端时间使用 Host 单调时钟，包含唯一的一次 H2D、全部 RPP/OpenRT 处理、唯一的一次紧凑 D2H、host 结果解析和 runtime 提交开销。`OpenRT 模型 FPS` 仅根据模型执行时间计算；`加速计算 FPS` 包含 RPP 前处理、模型执行和 RPP 后处理，不包含 Host/Device 边界传输及 host 工作。
+#### SDK 1.6.12.1 I420 性能
 
-以上数据来自运行 SDK 1.6.12.1 且关闭 Perfetto 文件追踪的已验证 RPP 环境，仅作为性能参考。用于部署容量评估前，请在目标加速器、驱动、固件和实际运行条件下重新验证。
+| 模型 | 前处理 | OpenRT 推理 | 后处理 | 端到端 | 端到端 FPS | OpenRT 模型 FPS | 加速计算 FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| YOLOv8n 640×640 | 0.672 ms | 3.278 ms | 2.400 ms | 8.477 ms | 117.968 | 305.027 | 157.480 |
+| YOLOv8s 640×640 | 0.673 ms | 5.105 ms | 2.497 ms | 10.269 ms | 97.378 | 195.900 | 120.861 |
+| YOLOv8m 640×640 | 0.672 ms | 13.529 ms | 2.691 ms | 19.154 ms | 52.207 | 73.916 | 59.200 |
+| YOLOv8l 640×640 | 0.676 ms | 23.579 ms | 2.783 ms | 29.307 ms | 34.121 | 42.410 | 36.984 |
+| YOLOv8x 640×640 | 0.670 ms | 39.246 ms | 2.692 ms | 44.897 ms | 22.273 | 25.480 | 23.470 |
+| YOLOv8n 1280×1024 | 1.167 ms | 9.432 ms | 4.205 ms | 16.891 ms | 59.205 | 106.016 | 67.545 |
+| YOLOv8s 1280×1024 | 1.171 ms | 19.111 ms | 4.253 ms | 26.852 ms | 37.241 | 52.326 | 40.758 |
+| YOLOv8m 1280×1024 | 1.168 ms | 48.742 ms | 4.212 ms | 56.321 ms | 17.756 | 20.516 | 18.477 |
+| YOLOv8l 1280×1024 | 1.167 ms | 80.494 ms | 4.318 ms | 88.206 ms | 11.337 | 12.423 | 11.631 |
+| YOLOv8x 1280×1024 | 1.159 ms | 133.057 ms | 4.405 ms | 140.847 ms | 7.100 | 7.516 | 7.214 |
+| YOLOv8n 1920×1088 | 3.186 ms | 16.389 ms | 5.066 ms | 26.888 ms | 37.191 | 61.015 | 40.583 |
+| YOLOv8s 1920×1088 | 3.190 ms | 30.640 ms | 5.068 ms | 41.149 ms | 24.302 | 32.637 | 25.708 |
+| YOLOv8m 1920×1088 | 3.188 ms | 79.705 ms | 5.152 ms | 90.288 ms | 11.076 | 12.546 | 11.358 |
+| YOLOv8l 1920×1088 | 3.186 ms | 136.265 ms | 5.193 ms | 146.881 ms | 6.808 | 7.339 | 6.914 |
+| YOLOv8x 1920×1088 | 3.184 ms | 224.242 ms | 5.254 ms | 234.894 ms | 4.257 | 4.459 | 4.298 |
+| YOLOv8n 2560×1440 | 2.566 ms | 33.353 ms | 6.684 ms | 44.891 ms | 22.276 | 29.982 | 23.473 |
+| YOLOv8s 2560×1440 | 2.577 ms | 61.622 ms | 6.351 ms | 72.912 ms | 13.715 | 16.228 | 14.174 |
+| YOLOv8m 2560×1440 | 2.573 ms | 154.092 ms | 6.291 ms | 165.235 ms | 6.052 | 6.490 | 6.137 |
+| YOLOv8l 2560×1440 | 2.564 ms | 252.715 ms | 6.433 ms | 264.086 ms | 3.787 | 3.957 | 3.821 |
+| YOLOv8x 2560×1440 | 2.563 ms | 411.270 ms | 6.550 ms | 422.689 ms | 2.366 | 2.431 | 2.379 |
+
+端到端时间包括 H2D、前处理、推理、后处理、紧凑结果 D2H、Host 结果解析和运行时开销，计时窗口从输入传输到结果解析，模型构建与可视化位于窗口之外。OpenRT 模型 FPS 按推理时间计算，加速计算 FPS 按前处理、推理和后处理时间之和计算。
 
 ## 附录：从 PT 模型导出 ONNX
 

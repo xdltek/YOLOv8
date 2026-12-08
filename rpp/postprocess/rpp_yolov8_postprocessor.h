@@ -33,12 +33,12 @@ public:
 
 private:
     bool allocateDeviceResources();
+    bool initBf16SigmoidTable();
     bool prepareSplitDflCandidates(
         const std::vector<const void*>& split_dfl_outputs,
         void* handoff_sram,
         rtStream_t stream);
     bool compactNmsCandidates(const void* normalized_rows_device,
-                              const void* fp32_boxes_device,
                               void* handoff_sram,
                               rtStream_t stream);
     bool runCustomNms(const LetterboxInfo& letterbox,
@@ -58,9 +58,9 @@ private:
 
     void* host_packet_ = nullptr;
     void* compact_device_ = nullptr;
+    void* sigmoid_table_device_ = nullptr;
     std::size_t compact_packet_bytes_ = 0U;
     std::size_t raw_rows_bytes_ = 0U;
-    std::size_t dfl_boxes_bytes_ = 0U;
     std::size_t selected_rows_bytes_ = 0U;
     std::size_t split_scratch_bytes_ = 0U;
     std::size_t split_classes_bytes_ = 0U;

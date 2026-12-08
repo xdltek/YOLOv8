@@ -32,7 +32,9 @@ Validated contracts include:
 
 The qualified release scope is static COCO80 detection. Classification, segmentation, pose, oriented-box, custom-class, dynamic-shape, and embedded-NMS outputs require separate postprocessing and validation.
 
-For split DFL heads, all three class planes remain in one temporary SRAM workspace from threshold filtering through candidate packing. Class filtering preserves scale-major spatial order, and the full-anchor box tensor is never materialized. Only qualified rows receive FP32 DFL decode. One fused row kernel and one record kernel pack candidates across all three scales before direct SRAM handoff to fixed-capacity `opt_nms`. The planned preparation workspace is 7,193,600 bytes at 1280×1024, 11,431,424 bytes at 1920×1088, and 20,129,920 bytes at 2560×1440. Each active workspace remains below the 22 MiB application planning limit.
+Both paths build a stable list of score-qualified source rows before packing candidates. Each packing block writes eight candidate buckets, including zero rows for empty slots and bucket neighbours. Integrated FP32 heads gather the selected rows directly and keep FP32 coordinates and scores for result records.
+
+Split DFL heads keep the three class planes in SRAM through candidate packing. Regression logits are gathered from their original scales into a compact plane, and a single FP32 DFL kernel decodes the candidate boxes into the handoff workspace. At initialization, RPP builds a BF16 sigmoid lookup table using the same sigmoid and rounding as the candidate path. Each frame loads the table into the SRAM scratch space released by regression gathering. After NMS selects rows, the result kernel reads their rounded class scores and restores their FP32 boxes to source coordinates. The planned preparation workspace is 7,293,952 bytes at 1280×1024, 11,404,032 bytes at 1920×1088, and 20,084,864 bytes at 2560×1440. At 2560×1440, preparation and the candidate handoff together use 20.11 MiB against the 22 MiB planning limit.
 
 ## CPU Boundary
 
@@ -79,7 +81,9 @@ Class filtering, stable index generation, selected-row DFL decode, row packing, 
 
 本版本的合格范围为静态 COCO80 检测。分类、分割、姿态、旋转框、自定义类别、动态 shape 和内嵌 NMS 输出需要单独适配和验证。
 
-对于拆分 DFL head，三路 class plane 从阈值筛选到候选打包始终保留在同一块临时 SRAM workspace。类别筛选保持 scale-major 空间顺序，不再物化全 anchor 框 tensor；仅对命中行执行 FP32 DFL 解码，并通过一次融合行 kernel 和一次记录 kernel 完成三尺度候选打包，然后在 SRAM 内直接交接给固定容量的 `opt_nms`。规划准备 workspace 在 1280×1024 下为 7,193,600 字节、1920×1088 下为 11,431,424 字节、2560×1440 下为 20,129,920 字节；每个活跃 workspace 均低于应用的 22 MiB 规划上限。
+两条路径均按原始顺序生成通过置信度筛选的源行索引，再按索引打包。每个打包工作组写入八个候选桶，同时将空槽和桶内相邻行写零。集成 FP32 head 直接收集命中行，并以 FP32 保存结果记录中的框坐标和置信度。
+
+拆分 DFL head 的三路类别平面保留在 SRAM 直到候选打包。各尺度的回归 logits 按候选索引收集到紧凑平面，再由一个 kernel 执行 FP32 DFL 解码并将框写入交接区。RPP 在初始化时用候选打包原有的 Sigmoid 运算和舍入规则生成 BF16 查找表，每帧在回归收集完成后复用其 SRAM 暂存区。结果 kernel 根据 NMS 的选中索引读取舍入后的类别分数，并将 FP32 框恢复到源图坐标。1280×1024、1920×1088 和 2560×1440 的准备区分别为 7,293,952、11,404,032 和 20,084,864 字节。2560×1440 的准备区与候选交接区合计 20.11 MiB，低于 22 MiB 规划上限。
 
 ## CPU 边界
 
