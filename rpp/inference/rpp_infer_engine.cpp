@@ -87,7 +87,9 @@ RppInferEngine::~RppInferEngine()
     for (void* buffer : stage_boundary_buffers_) {
         if (buffer != nullptr) rtFree(buffer);
     }
-    if (stage_combined_buffer_ != nullptr) rtFree(stage_combined_buffer_);
+    if (stage_combined_buffer_ != nullptr && !stage_direct_boundary_binding_) {
+        rtFree(stage_combined_buffer_);
+    }
 }
 
 /**
@@ -574,9 +576,25 @@ bool RppInferEngine::init()
         }
         const int stage_input_index =
             engine_ptr_->getBindingIndex(stage_combined_name_.c_str());
-        if (stage_input_index < 0 || stage_combined_bytes_ == 0U ||
-            rtMalloc(&stage_combined_buffer_, stage_combined_bytes_) !=
-                rtError_t::rtSuccess || stage_combined_buffer_ == nullptr) {
+        if (stage_input_index < 0 || stage_combined_bytes_ == 0U) {
+            std::cerr << "Unable to allocate the combined YOLOv8 stage boundary."
+                      << std::endl;
+            return false;
+        }
+        stage_direct_boundary_binding_ =
+            stage_boundary_buffers_.size() == 1U &&
+            stage_boundary_offsets_.size() == 1U &&
+            stage_boundary_bytes_.size() == 1U &&
+            stage_boundary_offsets_[0] == 0U &&
+            stage_boundary_bytes_[0] == stage_combined_bytes_;
+        if (stage_direct_boundary_binding_) {
+            stage_combined_buffer_ = stage_boundary_buffers_[0];
+            std::cout << "[ENGINE  ] Direct single-frontier device binding; "
+                         "DDR join copy omitted."
+                      << std::endl;
+        } else if (rtMalloc(&stage_combined_buffer_, stage_combined_bytes_) !=
+                       rtError_t::rtSuccess ||
+                   stage_combined_buffer_ == nullptr) {
             std::cerr << "Unable to allocate the combined YOLOv8 stage boundary."
                       << std::endl;
             return false;
@@ -651,7 +669,7 @@ bool RppInferEngine::enqueueContext(rtStream_t stream)
         sample::LOG_ERROR() << "YOLOv8 backbone stage inference failed." << std::endl;
         return false;
     }
-    if (staged_backbone_) {
+    if (staged_backbone_ && !stage_direct_boundary_binding_) {
         if (stage_combined_buffer_ == nullptr ||
             stage_boundary_buffers_.size() != stage_boundary_offsets_.size() ||
             stage_boundary_buffers_.size() != stage_boundary_bytes_.size()) {

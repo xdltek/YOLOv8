@@ -106,6 +106,7 @@ private:
     std::string stage_combined_name_;
     void* stage_combined_buffer_ = nullptr;
     std::size_t stage_combined_bytes_ = 0U;
+    bool stage_direct_boundary_binding_ = false;
     bool staged_backbone_ = false;
 
     int input_width_ = 0;
