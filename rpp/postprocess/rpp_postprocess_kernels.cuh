@@ -19,6 +19,46 @@ void launch_pack_yolov8_channel_major(rtStream_t stream,
                                       int rows,
                                       int class_count);
 
+void launch_yolov8_class_flags_channel_major(
+    rtStream_t stream,
+    const void* classes_bf16_sram,
+    void* flags_sram,
+    int rows,
+    int class_count,
+    float score_threshold);
+
+void* launch_yolov8_candidate_prefix_scan(
+    rtStream_t stream,
+    void* flags_ping_sram,
+    void* flags_pong_sram,
+    int rows);
+
+void launch_yolov8_candidate_index_and_clear(
+    rtStream_t stream,
+    const void* prefix_sram,
+    void* selected_rows_sram,
+    void* candidate_rows_sram,
+    void* candidate_total_sram,
+    int rows,
+    int dimensions,
+    int candidate_row_capacity,
+    int candidate_capacity);
+
+void launch_pack_yolov8_selected_scale(
+    rtStream_t stream,
+    const void* boxes_fp32_sram,
+    const void* classes_bf16_sram,
+    const void* selected_rows_sram,
+    const void* candidate_total_sram,
+    void* candidate_rows_sram,
+    void* candidate_records_sram,
+    int global_row_offset,
+    int scale_rows,
+    int dimensions,
+    int class_count,
+    int candidate_capacity,
+    int candidate_stride);
+
 void launch_compact_yolov8_candidates(rtStream_t stream,
                                       const void* rows_sram,
                                       const void* boxes_fp32_sram,

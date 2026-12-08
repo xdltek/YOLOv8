@@ -145,11 +145,13 @@ bool YoloV8Postprocessor::allocateDeviceResources()
         normalized_rows_bytes_ = static_cast<std::size_t>(config_.output_rows) *
                                  static_cast<std::size_t>(normalized_output_dimensions_) *
                                  sizeof(std::uint16_t);
+        selected_rows_bytes_ = static_cast<std::size_t>(kExactCandidateCapacity) *
+                               sizeof(std::int32_t);
         split_prepare_sram_bytes_ =
             align_up(split_scratch_bytes_, kAlignment) +
             align_up(dfl_boxes_bytes_, kAlignment) +
-            align_up(normalized_rows_bytes_, kAlignment) +
-            2U * align_up(flags_bytes, kAlignment);
+            2U * align_up(flags_bytes, kAlignment) +
+            align_up(selected_rows_bytes_, kAlignment);
         if (split_prepare_sram_bytes_ + candidate_handoff_sram_bytes_ > kSramBudget ||
             rtMalloc(&compact_device_, compact_packet_bytes_) != rtSuccess ||
             rtHostAlloc(&host_packet_, compact_packet_bytes_, 0U) != rtSuccess) {
@@ -301,18 +303,15 @@ bool YoloV8Postprocessor::prepareSplitDflCandidates(
         return false;
     }
     // Keep the complete split-head preparation chain in one bounded SRAM
-    // allocation. The per-scale regression/class planes reuse scale_scratch;
-    // decoded FP32 boxes and packed BF16 rows remain device-resident until
-    // score compaction has produced the fixed-capacity opt_nms inputs.
+    // allocation. Class filtering runs directly on the channel-major planes;
+    // only score-qualified rows are materialized for opt_nms.
     auto* base = static_cast<unsigned char*>(workspace);
     auto* scale_scratch_sram = base;
     auto* boxes_sram = scale_scratch_sram +
         align_up(split_scratch_bytes_, kAlignment);
-    auto* normalized_rows_sram = boxes_sram +
-        align_up(dfl_boxes_bytes_, kAlignment);
-    auto* flags_ping = normalized_rows_sram +
-        align_up(normalized_rows_bytes_, kAlignment);
+    auto* flags_ping = boxes_sram + align_up(dfl_boxes_bytes_, kAlignment);
     auto* flags_pong = flags_ping + align_up(flags_bytes, kAlignment);
+    auto* selected_rows_sram = flags_pong + align_up(flags_bytes, kAlignment);
     const std::size_t selected_indices_bytes = custom_nms_->plan().selected_indices_bytes;
     const CandidateHandoff handoff = make_candidate_handoff(
         handoff_sram, candidate_rows_bytes_, candidate_records_bytes_,
@@ -344,19 +343,13 @@ bool YoloV8Postprocessor::prepareSplitDflCandidates(
     completed = completed && boxes_offset == dfl_boxes_bytes_ &&
         rtEventRecord(decode_end_event_, stream) == rtSuccess;
 
-    boxes_offset = 0U;
-    std::size_t normalized_offset = 0U;
+    std::size_t global_row_offset = 0U;
     for (int scale = 0; scale < 3 && completed; ++scale) {
         const std::size_t scale_rows =
             static_cast<std::size_t>(config_.input_width / strides[scale]) *
             static_cast<std::size_t>(config_.input_height / strides[scale]);
-        const std::size_t boxes_bytes =
-            scale_rows * 4U * sizeof(float);
         const std::size_t classes_bytes =
             scale_rows * static_cast<std::size_t>(config_.class_count) *
-            sizeof(std::uint16_t);
-        const std::size_t output_scale_bytes =
-            scale_rows * static_cast<std::size_t>(normalized_output_dimensions_) *
             sizeof(std::uint16_t);
         const void* classes_device = split_dfl_outputs[
             static_cast<std::size_t>(scale) * 2U + 1U];
@@ -364,28 +357,56 @@ bool YoloV8Postprocessor::prepareSplitDflCandidates(
             rtMemcpyAsync(scale_scratch_sram, classes_device,
                           classes_bytes, rtMemcpyDeviceToSram, stream) == rtSuccess;
         if (completed) {
-            launch_pack_yolov8_channel_major(
-                stream, boxes_sram + boxes_offset, scale_scratch_sram,
-                normalized_rows_sram + normalized_offset,
-                static_cast<int>(scale_rows), config_.class_count);
+            launch_yolov8_class_flags_channel_major(
+                stream, scale_scratch_sram,
+                flags_ping + global_row_offset * sizeof(std::int32_t),
+                static_cast<int>(scale_rows), config_.class_count,
+                config_.confidence_threshold);
             completed = rtGetLastError() == rtSuccess;
         }
-        boxes_offset += boxes_bytes;
-        normalized_offset += output_scale_bytes;
+        global_row_offset += scale_rows;
     }
-    completed = completed && boxes_offset == dfl_boxes_bytes_ &&
-        normalized_offset == normalized_rows_bytes_ &&
-        rtEventRecord(pack_end_event_, stream) == rtSuccess;
+    void* prefix_sram = nullptr;
+    if (completed && global_row_offset == static_cast<std::size_t>(config_.output_rows)) {
+        prefix_sram = launch_yolov8_candidate_prefix_scan(
+            stream, flags_ping, flags_pong, config_.output_rows);
+        launch_yolov8_candidate_index_and_clear(
+            stream, prefix_sram, selected_rows_sram, handoff.rows, handoff.total,
+            config_.output_rows, normalized_output_dimensions_, kNmsInputRows,
+            kExactCandidateCapacity);
+        completed = rtGetLastError() == rtSuccess &&
+            rtEventRecord(pack_end_event_, stream) == rtSuccess;
+    } else {
+        completed = false;
+    }
 
     if (completed) {
-        launch_compact_yolov8_candidates(
-            stream, normalized_rows_sram, boxes_sram,
-            handoff.rows, handoff.records,
-            flags_ping, flags_pong, handoff.total,
-            config_.output_rows, normalized_output_dimensions_, config_.class_count,
-            false, config_.confidence_threshold,
-            kNmsInputRows, kExactCandidateCapacity, kNmsBucketWidth);
-        completed = rtGetLastError() == rtSuccess &&
+        global_row_offset = 0U;
+        for (int scale = 0; scale < 3 && completed; ++scale) {
+            const std::size_t scale_rows =
+                static_cast<std::size_t>(config_.input_width / strides[scale]) *
+                static_cast<std::size_t>(config_.input_height / strides[scale]);
+            const std::size_t classes_bytes =
+                scale_rows * static_cast<std::size_t>(config_.class_count) *
+                sizeof(std::uint16_t);
+            const void* classes_device = split_dfl_outputs[
+                static_cast<std::size_t>(scale) * 2U + 1U];
+            completed = classes_device != nullptr &&
+                rtMemcpyAsync(scale_scratch_sram, classes_device,
+                              classes_bytes, rtMemcpyDeviceToSram, stream) == rtSuccess;
+            if (completed) {
+                launch_pack_yolov8_selected_scale(
+                    stream, boxes_sram, scale_scratch_sram, selected_rows_sram,
+                    handoff.total, handoff.rows, handoff.records,
+                    static_cast<int>(global_row_offset), static_cast<int>(scale_rows),
+                    normalized_output_dimensions_, config_.class_count,
+                    kExactCandidateCapacity, kNmsBucketWidth);
+                completed = rtGetLastError() == rtSuccess;
+            }
+            global_row_offset += scale_rows;
+        }
+        completed = completed &&
+            global_row_offset == static_cast<std::size_t>(config_.output_rows) &&
             rtEventRecord(candidate_end_event_, stream) == rtSuccess &&
             rtStreamSynchronize(stream) == rtSuccess;
     }
@@ -658,6 +679,7 @@ void YoloV8Postprocessor::releaseResources()
     raw_rows_bytes_ = 0U;
     dfl_boxes_bytes_ = 0U;
     normalized_rows_bytes_ = 0U;
+    selected_rows_bytes_ = 0U;
     split_scratch_bytes_ = 0U;
     split_prepare_sram_bytes_ = 0U;
     candidate_rows_bytes_ = 0U;
