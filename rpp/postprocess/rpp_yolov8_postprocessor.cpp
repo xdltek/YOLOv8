@@ -140,11 +140,8 @@ bool YoloV8Postprocessor::allocateDeviceResources()
             largest_scale_rows * static_cast<std::size_t>(config_.class_count) *
             sizeof(std::uint16_t);
         split_scratch_bytes_ = std::max(raw_rows_bytes_, largest_classes_bytes);
-        dfl_boxes_bytes_ = static_cast<std::size_t>(config_.output_rows) *
+        dfl_boxes_bytes_ = static_cast<std::size_t>(kExactCandidateCapacity) *
                            4U * sizeof(float);
-        normalized_rows_bytes_ = static_cast<std::size_t>(config_.output_rows) *
-                                 static_cast<std::size_t>(normalized_output_dimensions_) *
-                                 sizeof(std::uint16_t);
         selected_rows_bytes_ = static_cast<std::size_t>(kExactCandidateCapacity) *
                                sizeof(std::int32_t);
         split_prepare_sram_bytes_ =
@@ -235,6 +232,7 @@ bool YoloV8Postprocessor::init(const YoloV8PostprocessConfig& config)
     }
     if (rtStreamCreate(&run_stream_) != rtSuccess ||
         rtEventCreateWithFlags(&post_start_event_, rtEventEnableTiming) != rtSuccess ||
+        rtEventCreateWithFlags(&filter_end_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&decode_end_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&pack_end_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&candidate_end_event_, rtEventEnableTiming) != rtSuccess ||
@@ -317,32 +315,8 @@ bool YoloV8Postprocessor::prepareSplitDflCandidates(
         handoff_sram, candidate_rows_bytes_, candidate_records_bytes_,
         selected_indices_bytes);
 
-    std::size_t boxes_offset = 0U;
     bool completed = true;
     const int strides[] = {8, 16, 32};
-    for (int scale = 0; scale < 3 && completed; ++scale) {
-        const std::size_t scale_rows =
-            static_cast<std::size_t>(config_.input_width / strides[scale]) *
-            static_cast<std::size_t>(config_.input_height / strides[scale]);
-        const std::size_t regression_bytes =
-            scale_rows * 64U * sizeof(std::uint16_t);
-        const std::size_t boxes_bytes =
-            scale_rows * 4U * sizeof(float);
-        completed = split_dfl_outputs[static_cast<std::size_t>(scale) * 2U] != nullptr &&
-            rtMemcpyAsync(scale_scratch_sram,
-                          split_dfl_outputs[static_cast<std::size_t>(scale) * 2U],
-                          regression_bytes, rtMemcpyDeviceToSram, stream) == rtSuccess;
-        if (completed) {
-            launch_decode_yolov8_dfl_scale(
-                stream, scale_scratch_sram, boxes_sram + boxes_offset,
-                config_.input_width, config_.input_height, strides[scale]);
-            completed = rtGetLastError() == rtSuccess;
-        }
-        boxes_offset += boxes_bytes;
-    }
-    completed = completed && boxes_offset == dfl_boxes_bytes_ &&
-        rtEventRecord(decode_end_event_, stream) == rtSuccess;
-
     std::size_t global_row_offset = 0U;
     for (int scale = 0; scale < 3 && completed; ++scale) {
         const std::size_t scale_rows =
@@ -375,9 +349,37 @@ bool YoloV8Postprocessor::prepareSplitDflCandidates(
             config_.output_rows, normalized_output_dimensions_, kNmsInputRows,
             kExactCandidateCapacity);
         completed = rtGetLastError() == rtSuccess &&
-            rtEventRecord(pack_end_event_, stream) == rtSuccess;
+            rtEventRecord(filter_end_event_, stream) == rtSuccess;
     } else {
         completed = false;
+    }
+
+    if (completed) {
+        global_row_offset = 0U;
+        for (int scale = 0; scale < 3 && completed; ++scale) {
+            const std::size_t scale_rows =
+                static_cast<std::size_t>(config_.input_width / strides[scale]) *
+                static_cast<std::size_t>(config_.input_height / strides[scale]);
+            const std::size_t regression_bytes =
+                scale_rows * 64U * sizeof(std::uint16_t);
+            const void* regression_device = split_dfl_outputs[
+                static_cast<std::size_t>(scale) * 2U];
+            completed = regression_device != nullptr &&
+                rtMemcpyAsync(scale_scratch_sram, regression_device,
+                              regression_bytes, rtMemcpyDeviceToSram, stream) == rtSuccess;
+            if (completed) {
+                launch_decode_yolov8_selected_dfl_scale(
+                    stream, scale_scratch_sram, selected_rows_sram, handoff.total,
+                    boxes_sram, static_cast<int>(global_row_offset),
+                    config_.input_width, config_.input_height, strides[scale],
+                    kExactCandidateCapacity);
+                completed = rtGetLastError() == rtSuccess;
+            }
+            global_row_offset += scale_rows;
+        }
+        completed = completed &&
+            global_row_offset == static_cast<std::size_t>(config_.output_rows) &&
+            rtEventRecord(decode_end_event_, stream) == rtSuccess;
     }
 
     if (completed) {
@@ -407,12 +409,13 @@ bool YoloV8Postprocessor::prepareSplitDflCandidates(
         }
         completed = completed &&
             global_row_offset == static_cast<std::size_t>(config_.output_rows) &&
+            rtEventRecord(pack_end_event_, stream) == rtSuccess &&
             rtEventRecord(candidate_end_event_, stream) == rtSuccess &&
             rtStreamSynchronize(stream) == rtSuccess;
     }
     // Synchronization is required before releasing the temporary SRAM. The
-    // following opt_nms phase consumes only the compact device-DDR buffers, so
-    // its independently planned SRAM workspace never overlaps this one.
+    // following opt_nms phase consumes the persistent candidate handoff SRAM,
+    // so its independently planned temporary workspace never overlaps this one.
     if (!completed) rtStreamSynchronize(stream);
     rtFreeSram(workspace);
     return completed;
@@ -556,6 +559,7 @@ bool YoloV8Postprocessor::runDevice(
                     runCustomNms(letterbox, handoff_sram, run_stream);
     } else {
         completed =
+            rtEventRecord(filter_end_event_, run_stream) == rtSuccess &&
             rtEventRecord(decode_end_event_, run_stream) == rtSuccess &&
             rtEventRecord(pack_end_event_, run_stream) == rtSuccess &&
             compactNmsCandidates(
@@ -570,13 +574,16 @@ bool YoloV8Postprocessor::runDevice(
         rtSuccess) {
         return false;
     }
+    float filter_ms = 0.0F;
     float decode_ms = 0.0F;
     float pack_ms = 0.0F;
     float candidate_ms = 0.0F;
     float nms_core_ms = 0.0F;
     float gather_ms = 0.0F;
     float compact_ms = 0.0F;
-    if (rtEventElapsedTime(&decode_ms, post_start_event_, decode_end_event_) !=
+    if (rtEventElapsedTime(&filter_ms, post_start_event_, filter_end_event_) !=
+            rtSuccess ||
+        rtEventElapsedTime(&decode_ms, filter_end_event_, decode_end_event_) !=
             rtSuccess ||
         rtEventElapsedTime(&pack_ms, decode_end_event_, pack_end_event_) !=
             rtSuccess ||
@@ -635,8 +642,10 @@ bool YoloV8Postprocessor::runDevice(
         std::chrono::steady_clock::now() - parse_start).count();
     if (profile != nullptr) {
         const double attributed_ms = static_cast<double>(
-            decode_ms + pack_ms + candidate_ms + nms_core_ms + gather_ms + compact_ms);
+            filter_ms + decode_ms + pack_ms + candidate_ms + nms_core_ms +
+            gather_ms + compact_ms);
         profile->nms_device_ms = static_cast<double>(device_ms);
+        profile->class_filter_device_ms = static_cast<double>(filter_ms);
         profile->dfl_decode_device_ms = static_cast<double>(decode_ms);
         profile->head_pack_device_ms = static_cast<double>(pack_ms);
         profile->candidate_compact_device_ms = static_cast<double>(candidate_ms);
@@ -660,6 +669,7 @@ void YoloV8Postprocessor::releaseResources()
     if (run_stream_) rtStreamSynchronize(run_stream_);
     custom_nms_.reset();
     if (post_start_event_) rtEventDestroy(post_start_event_);
+    if (filter_end_event_) rtEventDestroy(filter_end_event_);
     if (decode_end_event_) rtEventDestroy(decode_end_event_);
     if (pack_end_event_) rtEventDestroy(pack_end_event_);
     if (candidate_end_event_) rtEventDestroy(candidate_end_event_);
@@ -668,7 +678,8 @@ void YoloV8Postprocessor::releaseResources()
     if (post_end_event_) rtEventDestroy(post_end_event_);
     if (d2h_start_event_) rtEventDestroy(d2h_start_event_);
     if (d2h_end_event_) rtEventDestroy(d2h_end_event_);
-    post_start_event_ = decode_end_event_ = pack_end_event_ = nullptr;
+    post_start_event_ = filter_end_event_ = decode_end_event_ = nullptr;
+    pack_end_event_ = nullptr;
     candidate_end_event_ = nms_end_event_ = gather_end_event_ = nullptr;
     post_end_event_ = nullptr;
     d2h_start_event_ = d2h_end_event_ = nullptr;
@@ -678,7 +689,6 @@ void YoloV8Postprocessor::releaseResources()
     compact_packet_bytes_ = 0U;
     raw_rows_bytes_ = 0U;
     dfl_boxes_bytes_ = 0U;
-    normalized_rows_bytes_ = 0U;
     selected_rows_bytes_ = 0U;
     split_scratch_bytes_ = 0U;
     split_prepare_sram_bytes_ = 0U;

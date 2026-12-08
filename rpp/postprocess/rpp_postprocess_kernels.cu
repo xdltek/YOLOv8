@@ -58,26 +58,41 @@ __device__ __attribute__((always_inline)) inline float dfl_expectation(
     return rpp_div(weighted, total);
 }
 
-__global__ void decode_planar_dfl_boxes_kernel(
+__global__ void decode_selected_planar_dfl_boxes_kernel(
     const std::uint16_t* logits,
+    const int* selected_rows,
+    const std::uint32_t* candidate_total,
     float* boxes,
+    int global_row_offset,
     int columns,
     float scale,
-    int scale_anchors)
+    int scale_anchors,
+    int capacity)
 {
-    const int x = rpp_min(static_cast<int>(threadIdx.x), columns - 1);
-    const int y = blockIdx.y + threadIdx.y;
-    const int local_index = y * columns + x;
-    const float left = dfl_expectation(logits, 0, scale_anchors, local_index);
-    const float top = dfl_expectation(logits, 1, scale_anchors, local_index);
-    const float right = dfl_expectation(logits, 2, scale_anchors, local_index);
-    const float bottom = dfl_expectation(logits, 3, scale_anchors, local_index);
-    boxes[local_index * 4] =
-        (static_cast<float>(x) + 0.5F + (right - left) * 0.5F) * scale;
-    boxes[local_index * 4 + 1] =
-        (static_cast<float>(y) + 0.5F + (bottom - top) * 0.5F) * scale;
-    boxes[local_index * 4 + 2] = (left + right) * scale;
-    boxes[local_index * 4 + 3] = (top + bottom) * scale;
+    const int rank = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = rpp_min(static_cast<int>(candidate_total[0]), capacity);
+    const int safe_rank = rpp_min(rank, rpp_max(total - 1, 0));
+    const int global_row = selected_rows[safe_rank];
+    const int local_index = global_row - global_row_offset;
+    const int safe_local = rpp_min(rpp_max(local_index, 0), scale_anchors - 1);
+    const short active = static_cast<short>(
+        rank < total && local_index >= 0 && local_index < scale_anchors);
+    const int y = safe_local / columns;
+    const int x = safe_local - y * columns;
+    const float left = dfl_expectation(logits, 0, scale_anchors, safe_local);
+    const float top = dfl_expectation(logits, 1, scale_anchors, safe_local);
+    const float right = dfl_expectation(logits, 2, scale_anchors, safe_local);
+    const float bottom = dfl_expectation(logits, 3, scale_anchors, safe_local);
+    rpp_storemask(
+        boxes + safe_rank * 4,
+        (static_cast<float>(x) + 0.5F + (right - left) * 0.5F) * scale,
+        active);
+    rpp_storemask(
+        boxes + safe_rank * 4 + 1,
+        (static_cast<float>(y) + 0.5F + (bottom - top) * 0.5F) * scale,
+        active);
+    rpp_storemask(boxes + safe_rank * 4 + 2, (left + right) * scale, active);
+    rpp_storemask(boxes + safe_rank * 4 + 3, (top + bottom) * scale, active);
 }
 
 
@@ -317,7 +332,7 @@ __global__ void pack_selected_channel_major_scale_kernel(
         channel < dimensions);
     const int box_channel = rpp_min(channel, 3);
     const int class_channel = rpp_min(rpp_max(channel - 4, 0), class_count - 1);
-    const float box_value = boxes[global_row * 4 + box_channel];
+    const float box_value = boxes[rank * 4 + box_channel];
     const float logit = bf16_to_float(classes[class_channel * scale_rows + safe_local]);
     const float probability = rpp_div(1.0F, 1.0F + rpp_expf(-logit));
     const float selected_value = rpp_select(
@@ -353,7 +368,7 @@ __global__ void pack_selected_records_scale_kernel(
     }
     float* target = records + rank * candidate_stride * 6;
     for (int axis = 0; axis < 4; ++axis) {
-        rpp_storemask(target + axis, boxes[global_row * 4 + axis], active);
+        rpp_storemask(target + axis, boxes[rank * 4 + axis], active);
     }
     rpp_storemask(target + 4, best_score, active);
     rpp_storemask(target + 5, static_cast<float>(best_class), active);
@@ -628,25 +643,34 @@ __global__ void compact_yolo_nms_results_kernel(
 }
 }
 
-void launch_decode_yolov8_dfl_scale(rtStream_t stream,
-                                    const void* regression_sram,
-                                    void* boxes_sram,
-                                    int input_width,
-                                    int input_height,
-                                    int stride)
+void launch_decode_yolov8_selected_dfl_scale(
+    rtStream_t stream,
+    const void* regression_sram,
+    const void* selected_rows_sram,
+    const void* candidate_total_sram,
+    void* selected_boxes_sram,
+    int global_row_offset,
+    int input_width,
+    int input_height,
+    int stride,
+    int candidate_capacity)
 {
-    const auto* regression = static_cast<const std::uint16_t*>(regression_sram);
-    auto* boxes = static_cast<float*>(boxes_sram);
     const int columns = input_width / stride;
-    const int rows = input_height / stride;
-    const int scale_anchors = columns * rows;
-    dim3 block = {0};
-    dim3 grid = {0};
-    block.x = ((columns + 31) / 32) * 32;
-    block.y = block.z = grid.x = grid.z = 1;
-    grid.y = rows;
-    decode_planar_dfl_boxes_kernel<<<grid, block, 0, stream>>>(
-        regression, boxes, columns, static_cast<float>(stride), scale_anchors);
+    const int scale_rows = input_height / stride;
+    const int scale_anchors = columns * scale_rows;
+    dim3 block = {256, 1, 1};
+    dim3 grid = {
+        static_cast<unsigned int>(
+            (candidate_capacity + static_cast<int>(block.x) - 1) /
+            static_cast<int>(block.x)),
+        1, 1};
+    decode_selected_planar_dfl_boxes_kernel<<<grid, block, 0, stream>>>(
+        static_cast<const std::uint16_t*>(regression_sram),
+        static_cast<const int*>(selected_rows_sram),
+        static_cast<const std::uint32_t*>(candidate_total_sram),
+        static_cast<float*>(selected_boxes_sram),
+        global_row_offset, columns, static_cast<float>(stride), scale_anchors,
+        candidate_capacity);
 }
 
 void launch_restore_yolov8_selected_fp32_boxes(

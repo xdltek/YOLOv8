@@ -61,7 +61,6 @@ private:
     std::size_t compact_packet_bytes_ = 0U;
     std::size_t raw_rows_bytes_ = 0U;
     std::size_t dfl_boxes_bytes_ = 0U;
-    std::size_t normalized_rows_bytes_ = 0U;
     std::size_t selected_rows_bytes_ = 0U;
     std::size_t split_scratch_bytes_ = 0U;
     std::size_t split_prepare_sram_bytes_ = 0U;
@@ -75,6 +74,7 @@ private:
     bool owns_persistent_sram_ = false;
 
     rtEvent_t post_start_event_ = nullptr;
+    rtEvent_t filter_end_event_ = nullptr;
     rtEvent_t decode_end_event_ = nullptr;
     rtEvent_t pack_end_event_ = nullptr;
     rtEvent_t candidate_end_event_ = nullptr;

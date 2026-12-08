@@ -42,6 +42,7 @@ struct YoloV8StageTimes
     double preprocess_ms = 0.0;
     double inference_ms = 0.0;
     double postprocess_ms = 0.0;
+    double postprocess_filter_ms = 0.0;
     double postprocess_decode_ms = 0.0;
     double postprocess_pack_ms = 0.0;
     double postprocess_candidate_ms = 0.0;

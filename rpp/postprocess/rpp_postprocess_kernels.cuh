@@ -5,12 +5,17 @@
 
 #include <cstdint>
 
-void launch_decode_yolov8_dfl_scale(rtStream_t stream,
-                                    const void* regression_sram,
-                                    void* boxes_sram,
-                                    int input_width,
-                                    int input_height,
-                                    int stride);
+void launch_decode_yolov8_selected_dfl_scale(
+    rtStream_t stream,
+    const void* regression_sram,
+    const void* selected_rows_sram,
+    const void* candidate_total_sram,
+    void* selected_boxes_sram,
+    int global_row_offset,
+    int input_width,
+    int input_height,
+    int stride,
+    int candidate_capacity);
 
 void launch_pack_yolov8_channel_major(rtStream_t stream,
                                       const void* boxes_fp32_sram,

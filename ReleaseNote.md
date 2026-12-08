@@ -2,13 +2,14 @@
 
 ## SDK 1.6.12.1 Optimization Update (Branch 1.6.12)
 
-This update reduces large-resolution YOLOv8 postprocessing latency without changing the accepted detection results or the customer ONNX graph. For split DFL heads, regression decode, class-layout packing, and score compaction now share one bounded temporary SRAM workspace. Full decoded boxes and normalized rows no longer make intermediate round trips through device DDR before `opt_nms`.
+This update reduces large-resolution YOLOv8 postprocessing latency without changing the accepted detection results or the customer ONNX graph. For split DFL heads, RPP applies the class threshold and stable index scan before DFL, then decodes and packs only qualified rows. The full-anchor decoded-box tensor and full `[N,84]` row tensor are no longer materialized before `opt_nms`.
 
 - Qualified scope: COCO80 YOLOv8n/s/m/l/x detection at 640×640, 1280×1024, and 1920×1088.
-- Numerical regression: 30/30 RGB and I420 combinations matched frozen baseline commit `e6259bc` exactly for the qualified single image; bounding-box IoU was `1.0` and confidence difference was `0`.
-- SRAM planning: the fused workspace is 9,519,108 bytes at 1280×1024 and 14,529,092 bytes at 1920×1088, within the 22 MiB application planning limit.
-- Performance: the updated 20-frame RGB measurements are published in `README.md`. Model inference time is unchanged; the measured improvement comes from reduced postprocessing transfers and synchronization.
+- Numerical regression: 30/30 RGB and I420 combinations produced non-empty detections with counts matching the accepted pre-optimization matrix. Frozen 1920×1088 YOLOv8n RGB and I420 detection JSON from commit `8f93c25` remained byte-identical after selected-only DFL was enabled.
+- SRAM planning: the split-head preparation workspace is 3,548,160 bytes at 1280×1024 and 5,621,504 bytes at 1920×1088, within the 22 MiB application planning limit.
+- Performance: the updated warmup-plus-20-frame RGB measurements are published in `README.md`. Split-head postprocessing measures approximately 18.1–19.4 ms in the qualified matrix, compared with approximately 43.8 ms at 1280×1024 and 61.2 ms at 1920×1088 before selected-only DFL and direct SRAM handoff.
 - Boundary contract: preprocessing still performs one input H2D per frame, postprocessing still performs one compact-result D2H, and the project-local `opt_nms` implementation remains in use.
+- Timing visibility: the report now separates class filter/scan, selected-row DFL decode, selected-row packing, `opt_nms`, gather, restore/compact, and runtime residual time.
 
 > **Review required:** Performance values are reference measurements from the qualified SDK 1.6.12.1 environment with Perfetto file tracing disabled. Revalidate dataset-level mAP and target-system performance before customer deployment claims.
 
@@ -84,13 +85,14 @@ These measurements are reference results from the validated RPP environment. Per
 
 ## SDK 1.6.12.1 优化更新（1.6.12 分支）
 
-本次更新在不改变已接受检测结果和客户 ONNX 图的前提下，降低大分辨率 YOLOv8 后处理耗时。对于拆分的 DFL head，regression 解码、class layout 重排和分数压缩现在共用一块有边界的临时 SRAM workspace。完整解码框和标准化行在进入 `opt_nms` 前不再经由 device DDR 中转。
+本次更新在不改变已接受检测结果和客户 ONNX 图的前提下，降低大分辨率 YOLOv8 后处理耗时。对于拆分 DFL head，RPP 先执行类别阈值筛选和稳定索引扫描，再仅对命中行执行 DFL 解码和打包。进入 `opt_nms` 前不再物化全 anchor 解码框 tensor 和完整 `[N,84]` 行 tensor。
 
 - 验证范围：640×640、1280×1024 和 1920×1088 下的 COCO80 YOLOv8n/s/m/l/x 检测模型。
-- 数值回归：30/30 个 RGB 和 I420 组合均与冻结基线提交 `e6259bc` 的合格单图结果完全一致；检测框 IoU 为 `1.0`，置信度差为 `0`。
-- SRAM 规划：1280×1024 的融合 workspace 为 9,519,108 字节，1920×1088 为 14,529,092 字节，均低于应用的 22 MiB 规划上限。
-- 性能：更新后的 20 帧 RGB 测量数据见 `README.md`。模型推理时间未改变，实测收益来自减少后处理传输和同步。
+- 数值回归：30/30 个 RGB 和 I420 组合均产生非空检测，且检测数量与优化前已接受矩阵一致。启用仅命中候选 DFL 后，冻结提交 `8f93c25` 的 1920×1088 YOLOv8n RGB 和 I420 检测 JSON 仍保持逐字节一致。
+- SRAM 规划：1280×1024 的拆分 head 准备 workspace 为 3,548,160 字节，1920×1088 为 5,621,504 字节，均低于应用的 22 MiB 规划上限。
+- 性能：更新后的 warmup + 20 帧 RGB 测量数据见 `README.md`。合格矩阵中拆分 head 后处理约为 18.1–19.4 ms；优化前 1280×1024 约为 43.8 ms，1920×1088 约为 61.2 ms。
 - 边界契约：每帧前处理仍只有一次输入 H2D，后处理仍只有一次紧凑结果 D2H，并继续使用工程内置 `opt_nms` 实现。
+- 计时可见性：性能报告现在分别展示类别筛选/扫描、命中行 DFL、命中行打包、`opt_nms`、gather、坐标恢复/压缩和 runtime residual。
 
 > **需要复核：** 性能数据来自关闭 Perfetto 文件追踪的 SDK 1.6.12.1 合格环境，仅作为参考。对外进行客户部署声明前，仍需重新验证数据集级 mAP 和目标系统性能。
 

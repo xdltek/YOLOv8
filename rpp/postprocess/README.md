@@ -10,7 +10,7 @@ This module converts YOLOv8 detection output into source-coordinate detection re
 
 - Resolve qualified static YOLOv8 detection layouts.
 - Consume either an integrated FP32 detection tensor or six BF16 regression/class planes from the three YOLOv8 scales.
-- Decode split DFL boxes, pack class rows, compact score-qualified candidates, and run the project-local `opt_nms` implementation on RPP.
+- Apply the class threshold and stable index scan, decode DFL only for score-qualified rows, pack those rows, and run the project-local `opt_nms` implementation on RPP.
 - Restore selected pixel-space `xywh` boxes to source coordinates on RPP and return one fixed-size compact result packet.
 
 ## Output Contract
@@ -31,11 +31,11 @@ Validated contracts include:
 
 The qualified release scope is static COCO80 detection. Classification, segmentation, pose, oriented-box, custom-class, dynamic-shape, and embedded-NMS outputs require separate postprocessing and validation.
 
-For split DFL heads, per-scale regression and class data reuse one temporary SRAM region. Decoded boxes, packed rows, and score-compaction buffers remain in the same bounded workspace until fixed-capacity `opt_nms` inputs have been prepared. The measured workspace is 9,519,108 bytes at 1280×1024 and 14,529,092 bytes at 1920×1088, below the 22 MiB application planning limit.
+For split DFL heads, per-scale regression and class data reuse one temporary SRAM region. Class filtering preserves scale-major spatial order, and the full-anchor box tensor is never materialized. Only qualified rows receive FP32 DFL decode and row packing before direct SRAM handoff to fixed-capacity `opt_nms`. The planned preparation workspace is 3,548,160 bytes at 1280×1024 and 5,621,504 bytes at 1920×1088, below the 22 MiB application planning limit.
 
 ## CPU Boundary
 
-DFL decode, layout packing, score reduction, NMS, class recovery, coordinate restoration, and result compaction execute on RPP. The host receives one fixed-size packet containing only the result header and compact detection records. There is no CPU decode or NMS fallback.
+Class filtering, stable index generation, selected-row DFL decode, row packing, NMS, class recovery, coordinate restoration, and result compaction execute on RPP. The host receives one fixed-size packet containing only the result header and compact detection records. There is no CPU decode or NMS fallback.
 
 ## Main API
 
@@ -56,7 +56,7 @@ DFL decode, layout packing, score reduction, NMS, class recovery, coordinate res
 
 - 解析已验证的静态 YOLOv8 检测布局。
 - 接收集成的 FP32 检测 tensor，或来自 YOLOv8 三个尺度的六路 BF16 regression/class 平面。
-- 在 RPP 上完成拆分 DFL 框解码、类别行重排、置信度候选压缩，并运行工程内置 `opt_nms`。
+- 在 RPP 上先完成类别阈值筛选和稳定索引扫描，仅对置信度命中的行执行 DFL 解码和行打包，再运行工程内置 `opt_nms`。
 - 在 RPP 上将像素坐标 `xywh` 检测框恢复到源图坐标，并返回一个固定大小的紧凑结果包。
 
 ## 输出契约
@@ -77,11 +77,11 @@ DFL decode, layout packing, score reduction, NMS, class recovery, coordinate res
 
 本版本的合格范围为静态 COCO80 检测。分类、分割、姿态、旋转框、自定义类别、动态 shape 和内嵌 NMS 输出需要单独适配和验证。
 
-对于拆分 DFL head，各尺度 regression 和 class 数据复用一块临时 SRAM。解码框、重排行和分数压缩 buffer 会保留在同一个有边界 workspace 中，直至生成固定容量的 `opt_nms` 输入。1280×1024 下的实测 workspace 为 9,519,108 字节，1920×1088 下为 14,529,092 字节，均低于应用的 22 MiB 规划上限。
+对于拆分 DFL head，各尺度 regression 和 class 数据复用一块临时 SRAM。类别筛选保持 scale-major 空间顺序，不再物化全 anchor 框 tensor；仅对命中行执行 FP32 DFL 解码和行打包，然后在 SRAM 内直接交接给固定容量的 `opt_nms`。1280×1024 下的规划准备 workspace 为 3,548,160 字节，1920×1088 为 5,621,504 字节，均低于应用的 22 MiB 规划上限。
 
 ## CPU 边界
 
-DFL 解码、layout 重排、分数归约、NMS、类别恢复、坐标恢复和结果压缩均在 RPP 上执行。Host 仅接收一个包含结果头和紧凑检测记录的固定大小结果包，不存在 CPU decode 或 NMS fallback。
+类别筛选、稳定索引生成、命中行 DFL 解码、行打包、NMS、类别恢复、坐标恢复和结果压缩均在 RPP 上执行。Host 仅接收一个包含结果头和紧凑检测记录的固定大小结果包，不存在 CPU decode 或 NMS fallback。
 
 ## 主要 API
 

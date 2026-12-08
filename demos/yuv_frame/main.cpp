@@ -50,6 +50,7 @@ YoloV8StageTimes average_times(const YoloV8StageTimes& total, int count)
     average.preprocess_ms = total.preprocess_ms * scale;
     average.inference_ms = total.inference_ms * scale;
     average.postprocess_ms = total.postprocess_ms * scale;
+    average.postprocess_filter_ms = total.postprocess_filter_ms * scale;
     average.postprocess_decode_ms = total.postprocess_decode_ms * scale;
     average.postprocess_pack_ms = total.postprocess_pack_ms * scale;
     average.postprocess_candidate_ms = total.postprocess_candidate_ms * scale;
@@ -221,6 +222,7 @@ int main(int argc, char** argv)
         total_times.preprocess_ms += loop_times.preprocess_ms;
         total_times.inference_ms += loop_times.inference_ms;
         total_times.postprocess_ms += loop_times.postprocess_ms;
+        total_times.postprocess_filter_ms += loop_times.postprocess_filter_ms;
         total_times.postprocess_decode_ms += loop_times.postprocess_decode_ms;
         total_times.postprocess_pack_ms += loop_times.postprocess_pack_ms;
         total_times.postprocess_candidate_ms += loop_times.postprocess_candidate_ms;

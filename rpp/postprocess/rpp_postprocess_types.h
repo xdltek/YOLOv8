@@ -24,6 +24,7 @@ struct YoloV8PostprocessConfig
 struct YoloV8PostprocessProfile
 {
     double nms_device_ms = 0.0;
+    double class_filter_device_ms = 0.0;
     double dfl_decode_device_ms = 0.0;
     double head_pack_device_ms = 0.0;
     double candidate_compact_device_ms = 0.0;
