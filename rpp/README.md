@@ -85,7 +85,7 @@ Demos print stage-level timing:
 Input H2D -> Preprocess -> Inference -> Postprocess -> Output D2H
 ```
 
-`Input H2D` and `Output D2H` are reported as separate transfer fields. The printed end-to-end latency used for FPS is the sum of `Preprocess`, `Inference`, and `Postprocess`.
+`Input H2D` and `Output D2H` are reported as separate transfer fields. The printed end-to-end latency uses a Host monotonic clock around the complete measured frame and includes transfers, RPP/OpenRT processing, compact-result parsing, and runtime submission overhead. `Accelerator compute` is the sum of preprocessing, inference, and postprocessing event time.
 
 The RPP modules expose these timings through their result structures. More detailed device-side events are captured by `rpp_perf` when the project is built with `YOLO_ENABLE_RPP_PERF=ON`.
 
@@ -201,7 +201,7 @@ demo 打印阶段级耗时：
 Input H2D -> Preprocess -> Inference -> Postprocess -> Output D2H
 ```
 
-`Input H2D` 和 `Output D2H` 作为独立传输字段打印。用于计算 FPS 的端到端耗时为 `Preprocess`、`Inference` 和 `Postprocess` 三个阶段之和。
+`Input H2D` 和 `Output D2H` 作为独立传输字段打印。用于计算 FPS 的端到端耗时使用 Host 单调时钟测量完整帧，包含传输、RPP/OpenRT 处理、紧凑结果解析和 runtime 提交开销；`Accelerator compute` 为前处理、推理和后处理 event 时间之和。
 
 RPP 模块通过各自的结果结构暴露这些耗时。更细粒度的 device 侧事件由 `rpp_perf` 捕获：项目需要使用 `YOLO_ENABLE_RPP_PERF=ON` 构建。
 

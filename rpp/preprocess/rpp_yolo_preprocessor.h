@@ -107,6 +107,13 @@ public:
 
 private:
     /**
+     * @brief Ensure a reusable device DDR buffer has at least the requested capacity.
+     * @param buffer Buffer pointer updated when allocation changes.
+     * @param capacity Current capacity updated on allocation.
+     * @param required_bytes Required byte count.
+     */
+    bool ensureDeviceBuffer(void** buffer, size_t* capacity, size_t required_bytes);
+    /**
      * @brief Ensure a reusable pinned host buffer has at least the requested capacity.
      * @param buffer Buffer pointer updated when allocation changes.
      * @param capacity Current capacity updated on allocation.
@@ -126,9 +133,7 @@ private:
      * @param stream Runtime stream used by asynchronous H2D copy.
      * @param device_input Output device pointer consumed by preprocessing.
      */
-    bool copyHostInputToSram(const PreprocessInput& input,
-                             void* input_sram,
-                             rtStream_t stream);
+    bool copyHostInputToDevice(const PreprocessInput& input, rtStream_t stream, void** device_input);
     /**
      * @brief Validate source shape, format, and byte count before preprocessing.
      * @param input Source input descriptor.
@@ -139,11 +144,19 @@ private:
     int max_input_height_ = 0;
     int model_width_ = 0;
     int model_height_ = 0;
+    void* host_input_device_ = nullptr;
+    size_t host_input_capacity_ = 0;
     void* host_input_pinned_ = nullptr;
     size_t host_input_pinned_capacity_ = 0;
-    void* workspace_sram_ = nullptr;
-    size_t workspace_sram_capacity_ = 0;
+    void* input_sram_ = nullptr;
+    size_t input_sram_capacity_ = 0;
+    void* model_input_sram_ = nullptr;
+    size_t model_input_sram_capacity_ = 0;
     int last_partition_mode_ = -1;
+    int last_source_width_ = -1;
+    int last_source_height_ = -1;
+    int last_resized_width_ = -1;
+    int last_resized_height_ = -1;
 
     rtStream_t run_stream_ = nullptr;
     rtEvent_t h2d_start_event_ = nullptr;

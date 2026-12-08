@@ -8,7 +8,10 @@
 .vscode/
 
 # Build directories and generated outputs
-build/
+build*/
+__pycache__/
+/rpp_bin.o
+/test.onnx
 cmake-build-*/
 internal_docs/
 out/

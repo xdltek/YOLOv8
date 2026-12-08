@@ -57,13 +57,14 @@ To use another image through the script:
 scripts/run.sh --model /path/to/model.onnx --demo rgb --input /path/to/image.jpg
 ```
 
-After building, the binary can also be executed directly:
+After building, the binary can also be executed directly from the build directory:
 
 ```shell
-build/bin/yolov8_rgb_image_demo \
+cd build
+bin/yolov8_rgb_image_demo \
   -m /path/to/model.onnx \
-  -i build/assets/test.jpg \
-  -o build/output/output_rgb.jpg \
+  -i assets/test.jpg \
+  -o output/output_rgb.jpg \
   -l 1
 ```
 
@@ -195,13 +196,14 @@ scripts/benchmark.sh --model /path/to/model.onnx --demo rgb --loop 20
 scripts/run.sh --model /path/to/model.onnx --demo rgb --input /path/to/image.jpg
 ```
 
-构建完成后，也可以直接执行二进制：
+构建完成后，也可以从构建目录直接执行二进制：
 
 ```shell
-build/bin/yolov8_rgb_image_demo \
+cd build
+bin/yolov8_rgb_image_demo \
   -m /path/to/model.onnx \
-  -i build/assets/test.jpg \
-  -o build/output/output_rgb.jpg \
+  -i assets/test.jpg \
+  -o output/output_rgb.jpg \
   -l 1
 ```
 

@@ -9,8 +9,9 @@ This module prepares YOLOv8 model input tensors on RPP.
 ## Responsibilities
 
 - Validate host or device input metadata.
-- Copy host input through a reusable pinned staging buffer.
+- Copy Host input once into device DDR through a reusable pinned staging buffer.
 - Compute YOLO letterbox scale and padding.
+- Initialize only the actual top/bottom/left/right padding bands in SRAM.
 - Convert input format, resize, and normalize into FP32 NCHW model layout.
 - Reuse runtime and SRAM workspaces across frames.
 - Report H2D and preprocessing timings.
@@ -33,7 +34,7 @@ The RGB application uses `BGR_HWC`; the raw-frame application uses `YUV_I420`. `
 
 ## Reuse Notes
 
-Reuse this module for static FP32 NCHW inputs that require YOLO letterbox and `[0,1]` normalization. The model input dimensions are derived from the selected ONNX model, including the validated 640×640 and 1280×1024 contracts.
+Reuse this module for static FP32 NCHW inputs that require YOLO letterbox and `[0,1]` normalization. The model input dimensions are derived from the selected ONNX model, including the validated 640×640, 1280×1024, 1920×1088, and 2560×1440 contracts.
 
 ---
 
@@ -48,8 +49,9 @@ Reuse this module for static FP32 NCHW inputs that require YOLO letterbox and `[
 ## 模块职责
 
 - 校验 host 或 device 输入元数据。
-- 通过可复用的页锁定 Host 中转 buffer 复制输入。
+- 通过可复用的页锁定 Host 中转 buffer，将输入一次复制到 device DDR。
 - 计算 YOLO letterbox 缩放比例和 padding。
+- 在 SRAM 中仅初始化实际 top/bottom/left/right padding 区域。
 - 完成格式转换、resize、归一化，并写入 FP32 NCHW 模型输入布局。
 - 跨帧复用 runtime 和 SRAM workspace。
 - 上报 H2D 和前处理耗时。
@@ -72,4 +74,4 @@ RGB 应用使用 `BGR_HWC`，原始帧应用使用 `YUV_I420`。`NV12` 和 `NV21
 
 ## 复用说明
 
-本模块适用于要求 YOLO letterbox 和 `[0,1]` 归一化的静态 FP32 NCHW 输入。模型输入尺寸从所选 ONNX 模型自动获取，包括已验证的 640×640 和 1280×1024 契约。
+本模块适用于要求 YOLO letterbox 和 `[0,1]` 归一化的静态 FP32 NCHW 输入。模型输入尺寸从所选 ONNX 模型自动获取，包括已验证的 640×640、1280×1024、1920×1088 和 2560×1440 契约。

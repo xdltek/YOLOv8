@@ -117,7 +117,9 @@ run_demo() {
 EOF
     printf '%s' "${RESET}"
     echo "${CYAN}[START   ]${RESET} Launching accelerated inference pipeline"
-    "${bin}" "${args[@]}"
+    # Some SDK build helpers emit transient files in the process working
+    # directory. Keep those files inside the selected build tree.
+    (cd "${build_dir}" && "${bin}" "${args[@]}")
 }
 
 model=""

@@ -109,5 +109,7 @@ done
 build_dir="$(resolve_repo_path "${build_dir}")"
 clean_build_outputs
 ensure_compatible_build_dir
-cmake -S "${ROOT_DIR}" -B "${build_dir}" -G "${CMAKE_GENERATOR_NAME}" -DYOLO_ENABLE_RPP_PERF="${enable_perf}"
+cmake -S "${ROOT_DIR}" -B "${build_dir}" -G "${CMAKE_GENERATOR_NAME}" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DYOLO_ENABLE_RPP_PERF="${enable_perf}"
 cmake --build "${build_dir}" -j"$(nproc)"

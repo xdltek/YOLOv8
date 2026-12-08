@@ -13,6 +13,7 @@ EXPECTED_ROWS = {
     "640x640": (8400, 6400),
     "1280x1024": (26880, 20480),
     "1920x1088": (42840, 32640),
+    "2560x1440": (75600, 57600),
 }
 
 
@@ -64,7 +65,7 @@ def main() -> int:
         failures += int(not passed)
 
     print(f"checked={len(models)} failed={failures}")
-    return 0 if len(models) == 15 and failures == 0 else 1
+    return 0 if len(models) == 20 and failures == 0 else 1
 
 
 if __name__ == "__main__":

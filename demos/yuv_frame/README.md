@@ -62,15 +62,16 @@ scripts/run.sh --demo yuv \
   --yuv-height 720
 ```
 
-After building, the binary can also be executed directly:
+After building, the binary can also be executed directly from the build directory:
 
 ```shell
-build/bin/yolov8_yuv_frame_demo \
+cd build
+bin/yolov8_yuv_frame_demo \
   -m /path/to/model.onnx \
-  -i build/assets/test_0.yuv \
+  -i assets/test_0.yuv \
   --yuv-width 1280 \
   --yuv-height 720 \
-  -o build/output/output_yuv.jpg \
+  -o output/output_yuv.jpg \
   -l 1
 ```
 
@@ -212,15 +213,16 @@ scripts/run.sh --demo yuv \
   --yuv-height 720
 ```
 
-构建完成后，也可以直接执行二进制：
+构建完成后，也可以从构建目录直接执行二进制：
 
 ```shell
-build/bin/yolov8_yuv_frame_demo \
+cd build
+bin/yolov8_yuv_frame_demo \
   -m /path/to/model.onnx \
-  -i build/assets/test_0.yuv \
+  -i assets/test_0.yuv \
   --yuv-width 1280 \
   --yuv-height 720 \
-  -o build/output/output_yuv.jpg \
+  -o output/output_yuv.jpg \
   -l 1
 ```
 

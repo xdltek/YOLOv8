@@ -212,7 +212,15 @@ def main() -> int:
     output = session.run(None, {session.get_inputs()[0].name: tensor})[0]
     reference = reference_detections(
         output, metadata, args.score_threshold, args.iou_threshold, 200)
-    application = json.loads(args.application_json.read_text())["detections"]
+    # Apply the requested comparison threshold to both sides. The application
+    # JSON may have been produced with a lower runtime threshold, which is
+    # useful when qualifying BF16 behaviour around the decision boundary.
+    application = [
+        detection
+        for detection in json.loads(
+            args.application_json.read_text())["detections"]
+        if float(detection["confidence"]) >= args.score_threshold
+    ]
     result = compare(reference, application, args.match_iou, args.score_abs)
     report = {
         "model": str(args.model.resolve()),

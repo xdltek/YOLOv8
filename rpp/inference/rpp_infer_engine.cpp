@@ -153,64 +153,178 @@ bool RppInferEngine::init()
     const bool channel_major = raw_dims.d[0] < raw_dims.d[1];
     const int feature_count = channel_major ? raw_dims.d[0] : raw_dims.d[1];
     const int output_rows = channel_major ? raw_dims.d[1] : raw_dims.d[0];
-    const bool split_dfl_frontier =
+    const bool planar_dfl_output =
         channel_major && feature_count == 84 && output_rows > 8400;
-    // Large static profiles split one complete early-backbone tensor into
-    // bounded linear BF16 device bindings. The parts are joined with same-stream
-    // Device-to-Device copies in DDR, so stage 1 sees the original tensor shape
+    // Prefer one complete backbone engine when its externally visible BF16
+    // frontier plus the six planar DFL bindings fit the validated 22 MiB SRAM
+    // planning budget. Wider or larger combinations retain the accepted
+    // SRAM-safe backbone cut.
+    // This is derived from tensor shapes, not a model-name or resolution list.
+    constexpr std::size_t kSramSafetyBytes = 22U * 1024U * 1024U;
+    std::vector<std::string> boundary_tensor_names {
+        "/model.3/act/Mul_output_0"};
+    bool stage_early_backbone = false;
+    if (planar_dfl_output) {
+        infer1::ITensor* frontier = findTensorByName(
+            *network, boundary_tensor_names.front());
+        if (frontier == nullptr) {
+            std::cerr << "Unable to locate YOLOv8 backbone frontier tensor: "
+                      << boundary_tensor_names.front() << std::endl;
+            return false;
+        }
+        infer1::Dims frontier_dims = frontier->getDimensions();
+        if (frontier_dims.nbDims < 2) return false;
+        for (int axis = 0; axis < frontier_dims.nbDims; ++axis) {
+            if (frontier_dims.d[axis] <= 0) return false;
+        }
+        std::size_t frontier_bytes =
+            static_cast<std::size_t>(samplesCommon::volume(frontier_dims)) * 2U;
+        // When the first cut tensor itself exceeds the usable SRAM budget, move
+        // the cut past the following C2f block. Its output is the complete DAG
+        // frontier for both the downsample path and the later neck skip edge.
+        // It is still channel-split into bounded BF16 DDR bindings below.
+        if (frontier_bytes > kSramSafetyBytes) {
+            boundary_tensor_names.front() = "/model.4/cv2/act/Mul_output_0";
+            frontier = findTensorByName(*network, boundary_tensor_names.front());
+            if (frontier == nullptr) {
+                std::cerr << "Unable to locate extended YOLOv8 backbone frontier tensor: "
+                          << boundary_tensor_names.front() << std::endl;
+                return false;
+            }
+            frontier_dims = frontier->getDimensions();
+            if (frontier_dims.nbDims < 2) return false;
+            for (int axis = 0; axis < frontier_dims.nbDims; ++axis) {
+                if (frontier_dims.d[axis] <= 0) return false;
+            }
+            frontier_bytes =
+                static_cast<std::size_t>(samplesCommon::volume(frontier_dims)) * 2U;
+
+            // A frontier above 32 MiB needs one more stage-local C2f block to
+            // move out of the downstream engine. Preserve the model.4 skip and
+            // add model.6 as the main-path tensor: together they form the
+            // complete DAG frontier consumed by the remaining neck.
+            constexpr std::size_t kExtendedFrontierTriggerBytes =
+                32U * 1024U * 1024U;
+            if (frontier_bytes > kExtendedFrontierTriggerBytes) {
+                boundary_tensor_names.push_back(
+                    "/model.6/cv2/act/Mul_output_0");
+                boundary_tensor_names.push_back(
+                    "/model.9/cv2/act/Mul_output_0");
+            }
+        }
+        std::size_t total_frontier_bytes = 0U;
+        for (const std::string& tensor_name : boundary_tensor_names) {
+            infer1::ITensor* tensor = findTensorByName(*network, tensor_name);
+            if (tensor == nullptr) return false;
+            const infer1::Dims dims = tensor->getDimensions();
+            if (dims.nbDims < 2) return false;
+            for (int axis = 0; axis < dims.nbDims; ++axis) {
+                if (dims.d[axis] <= 0) return false;
+            }
+            total_frontier_bytes +=
+                static_cast<std::size_t>(samplesCommon::volume(dims)) * 2U;
+        }
+        constexpr std::size_t kPlanarDflChannels = 64U + 80U;
+        const std::size_t planar_output_bytes =
+            static_cast<std::size_t>(output_rows) * kPlanarDflChannels * 2U;
+        const std::size_t planned_bytes =
+            total_frontier_bytes + planar_output_bytes;
+        // SDK 1.6.12.1 validation also showed that wider YOLOv8 backbones can
+        // select a different BF16 fusion path when the explicit frontier is
+        // removed. Keep that accepted frontier for widths above 128 channels;
+        // n/s profiles use one engine only after byte-identical output checks.
+        const bool wide_frontier = frontier_dims.d[0] > 128;
+        stage_early_backbone = planned_bytes > kSramSafetyBytes || wide_frontier;
+        const char* engine_plan = !stage_early_backbone
+            ? "single-engine"
+            : (boundary_tensor_names.size() > 1U
+                   ? "three-engine" : "two-engine");
+        std::cout << "[ENGINE  ] Backbone SRAM plan: " << engine_plan
+                  << ", frontier+planar-output="
+                  << (static_cast<double>(planned_bytes) /
+                      static_cast<double>(1024U * 1024U))
+                  << " MiB, frontier-channels=" << frontier_dims.d[0]
+                  << ", frontier-tensors=" << boundary_tensor_names.size()
+                  << ", boundary=" << boundary_tensor_names.back()
+                  << ", budget=22 MiB" << std::endl;
+    }
+    // Large static profiles expose the complete DAG frontier as bounded linear
+    // BF16 device bindings. The parts are joined with same-stream Device-to-Device
+    // copies in DDR, so the downstream stage sees every original tensor shape
     // without an OpenRT Concat or any Host transfer.
-    if (split_dfl_frontier) {
-        constexpr std::size_t kSramSafetyBytes = 22U * 1024U * 1024U;
+    if (stage_early_backbone) {
         constexpr std::size_t kMaxFrontierBindingBytes =
             10U * 1024U * 1024U - 1U;
         const uint32_t linear =
             1U << static_cast<uint32_t>(infer1::TensorFormat::kLINEAR);
-        const char* boundary_tensor_name = "/model.3/act/Mul_output_0";
-        infer1::ITensor* original = findTensorByName(*network, boundary_tensor_name);
-        if (original == nullptr) {
-            std::cerr << "Unable to locate YOLOv8 backbone frontier tensor: "
-                      << boundary_tensor_name << std::endl;
-            return false;
-        }
-        const infer1::Dims frontier_dims = original->getDimensions();
-        if (frontier_dims.nbDims < 2 || frontier_dims.d[0] <= 0) return false;
-        for (int axis = 0; axis < frontier_dims.nbDims; ++axis) {
-            if (frontier_dims.d[axis] <= 0) return false;
-        }
-        const std::size_t total_bytes =
-            static_cast<std::size_t>(samplesCommon::volume(frontier_dims)) * 2U;
-        if (total_bytes > kSramSafetyBytes) {
-            std::cerr << "YOLOv8 early-backbone frontier exceeds the 22 MiB "
-                         "SRAM safety limit." << std::endl;
-            return false;
-        }
-        const std::size_t bytes_per_channel =
-            total_bytes / static_cast<std::size_t>(frontier_dims.d[0]);
-        int part_count = static_cast<int>(
-            (total_bytes + kMaxFrontierBindingBytes - 1U) /
-            kMaxFrontierBindingBytes);
-        part_count = std::max(part_count, 1);
-        while (part_count < frontier_dims.d[0] &&
-               frontier_dims.d[0] % part_count != 0) {
-            ++part_count;
-        }
-        if (frontier_dims.d[0] % part_count != 0) return false;
-        const int channels_per_part = frontier_dims.d[0] / part_count;
-
+        struct FrontierSpec
+        {
+            std::string tensor_name;
+            std::string input_name;
+            infer1::Dims dimensions;
+            std::size_t bytes;
+            std::size_t combined_offset;
+            std::size_t first_part;
+            int part_count;
+            int channels_per_part;
+            std::size_t bytes_per_channel;
+        };
+        std::vector<FrontierSpec> frontier_specs;
         stage_boundary_names_.clear();
         stage_boundary_offsets_.clear();
         stage_boundary_bytes_.clear();
-        stage_combined_name_ = "yolov8_stage_backbone_combined_bf16";
-        stage_combined_bytes_ = total_bytes;
-        for (int part = 0; part < part_count; ++part) {
-            stage_boundary_names_.push_back(
-                "yolov8_stage_backbone_part_" + std::to_string(part) + "_bf16");
-            stage_boundary_offsets_.push_back(
-                static_cast<std::size_t>(part * channels_per_part) *
-                bytes_per_channel);
-            stage_boundary_bytes_.push_back(
-                static_cast<std::size_t>(channels_per_part) *
-                bytes_per_channel);
+        stage_input_names_.clear();
+        stage_input_offsets_.clear();
+        stage_combined_bytes_ = 0U;
+        for (std::size_t tensor_index = 0;
+             tensor_index < boundary_tensor_names.size(); ++tensor_index) {
+            infer1::ITensor* original = findTensorByName(
+                *network, boundary_tensor_names[tensor_index]);
+            if (original == nullptr) return false;
+            const infer1::Dims dims = original->getDimensions();
+            if (dims.nbDims < 2 || dims.d[0] <= 0) return false;
+            for (int axis = 0; axis < dims.nbDims; ++axis) {
+                if (dims.d[axis] <= 0) return false;
+            }
+            const std::size_t bytes =
+                static_cast<std::size_t>(samplesCommon::volume(dims)) * 2U;
+            const std::size_t bytes_per_channel =
+                bytes / static_cast<std::size_t>(dims.d[0]);
+            int part_count = static_cast<int>(
+                (bytes + kMaxFrontierBindingBytes - 1U) /
+                kMaxFrontierBindingBytes);
+            part_count = std::max(part_count, 1);
+            while (part_count < dims.d[0] && dims.d[0] % part_count != 0) {
+                ++part_count;
+            }
+            if (dims.d[0] % part_count != 0) return false;
+            const int channels_per_part = dims.d[0] / part_count;
+            FrontierSpec spec {
+                boundary_tensor_names[tensor_index],
+                "yolov8_stage_frontier_" + std::to_string(tensor_index) + "_bf16",
+                dims,
+                bytes,
+                stage_combined_bytes_,
+                stage_boundary_names_.size(),
+                part_count,
+                channels_per_part,
+                bytes_per_channel};
+            stage_input_names_.push_back(spec.input_name);
+            stage_input_offsets_.push_back(spec.combined_offset);
+            for (int part = 0; part < part_count; ++part) {
+                stage_boundary_names_.push_back(
+                    "yolov8_stage_frontier_" + std::to_string(tensor_index) +
+                    "_part_" + std::to_string(part) + "_bf16");
+                stage_boundary_offsets_.push_back(
+                    spec.combined_offset +
+                    static_cast<std::size_t>(part * channels_per_part) *
+                    bytes_per_channel);
+                stage_boundary_bytes_.push_back(
+                    static_cast<std::size_t>(channels_per_part) *
+                    bytes_per_channel);
+            }
+            stage_combined_bytes_ += bytes;
+            frontier_specs.push_back(spec);
         }
 
         std::unique_ptr<infer1::IBuilder> backbone_builder {
@@ -231,30 +345,39 @@ bool RppInferEngine::init()
             return false;
         }
         backbone_network->unmarkOutput(*backbone_network->getOutput(0));
-        infer1::ITensor* backbone_frontier = findTensorByName(
-            *backbone_network, boundary_tensor_name);
-        if (backbone_frontier == nullptr) return false;
-        for (std::size_t index = 0; index < stage_boundary_names_.size(); ++index) {
-            infer1::Dims start{};
-            infer1::Dims size = frontier_dims;
-            infer1::Dims stride{};
-            start.nbDims = frontier_dims.nbDims;
-            stride.nbDims = frontier_dims.nbDims;
-            for (int axis = 0; axis < frontier_dims.nbDims; ++axis) {
-                start.d[axis] = 0;
-                stride.d[axis] = 1;
+        // The first engine ends at the earliest complete frontier. A wider
+        // profile may add a middle engine below; asking this engine to compute
+        // both frontier tensors would recreate the SRAM peak that the cut is
+        // intended to remove.
+        for (const FrontierSpec& spec : {frontier_specs.front()}) {
+            infer1::ITensor* backbone_frontier = findTensorByName(
+                *backbone_network, spec.tensor_name);
+            if (backbone_frontier == nullptr) return false;
+            for (int part = 0; part < spec.part_count; ++part) {
+                infer1::Dims start{};
+                infer1::Dims size = spec.dimensions;
+                infer1::Dims stride{};
+                start.nbDims = spec.dimensions.nbDims;
+                stride.nbDims = spec.dimensions.nbDims;
+                for (int axis = 0; axis < spec.dimensions.nbDims; ++axis) {
+                    start.d[axis] = 0;
+                    stride.d[axis] = 1;
+                }
+                start.d[0] = part * spec.channels_per_part;
+                size.d[0] = spec.channels_per_part;
+                infer1::ISliceLayer* output = backbone_network->addSlice(
+                    *backbone_frontier, start, size, stride);
+                if (output == nullptr) return false;
+                output->setPrecision(infer1::DataType::kBF);
+                output->setOutputType(0, infer1::DataType::kBF);
+                output->getOutput(0)->setType(infer1::DataType::kBF);
+                output->getOutput(0)->setAllowedFormats(linear);
+                const std::size_t boundary_index =
+                    spec.first_part + static_cast<std::size_t>(part);
+                output->getOutput(0)->setName(
+                    stage_boundary_names_[boundary_index].c_str());
+                backbone_network->markOutput(*output->getOutput(0));
             }
-            start.d[0] = static_cast<int>(index) * channels_per_part;
-            size.d[0] = channels_per_part;
-            infer1::ISliceLayer* output = backbone_network->addSlice(
-                *backbone_frontier, start, size, stride);
-            if (output == nullptr) return false;
-            output->setPrecision(infer1::DataType::kBF);
-            output->setOutputType(0, infer1::DataType::kBF);
-            output->getOutput(0)->setType(infer1::DataType::kBF);
-            output->getOutput(0)->setAllowedFormats(linear);
-            output->getOutput(0)->setName(stage_boundary_names_[index].c_str());
-            backbone_network->markOutput(*output->getOutput(0));
         }
         backbone_builder->setMaxBatchSize(1);
         backbone_config->setMaxWorkspaceSize((size_t)1_GiB);
@@ -267,44 +390,166 @@ bool RppInferEngine::init()
             return false;
         }
 
-        infer1::ITensor* stage_input = network->addInput(
-            stage_combined_name_.c_str(), infer1::DataType::kBF, frontier_dims);
-        if (stage_input == nullptr) return false;
-        stage_input->setAllowedFormats(linear);
-        infer1::IIdentityLayer* materialize = network->addIdentity(*stage_input);
-        if (materialize == nullptr) return false;
-        materialize->setPrecision(infer1::DataType::kFLOAT);
-        materialize->setOutputType(0, infer1::DataType::kFLOAT);
-        materialize->getOutput(0)->setType(infer1::DataType::kFLOAT);
-        materialize->getOutput(0)->setName(
-            "yolov8_stage_backbone_materialized_fp32");
-        infer1::IIdentityLayer* restore_bf16 = network->addIdentity(
-            *materialize->getOutput(0));
-        if (restore_bf16 == nullptr) return false;
-        restore_bf16->setPrecision(infer1::DataType::kBF);
-        restore_bf16->setOutputType(0, infer1::DataType::kBF);
-        restore_bf16->getOutput(0)->setType(infer1::DataType::kBF);
-        restore_bf16->getOutput(0)->setName(
-            "yolov8_stage_backbone_materialized_bf16");
-        for (int layer_index = 0; layer_index < network->getNbLayers(); ++layer_index) {
-            infer1::ILayer* layer = network->getLayer(layer_index);
-            for (int input_index = 0; input_index < layer->getNbInputs(); ++input_index) {
-                if (layer->getInput(input_index) == original) {
-                    layer->setInput(input_index, *restore_bf16->getOutput(0));
+        // When the retained frontier contains a later main-path tensor plus an
+        // earlier skip tensor, isolate the intervening block in a middle engine.
+        // This preserves the complete DAG frontier in DDR without making the
+        // first engine carry the model.4-to-model.6 activation peak.
+        if (frontier_specs.size() > 1U) {
+            const FrontierSpec& input_spec = frontier_specs.front();
+            std::unique_ptr<infer1::IBuilder> middle_builder {
+                infer1::createInferBuilder(sample::gLogger.getLogger())};
+            std::unique_ptr<infer1::INetworkDefinition> middle_network {
+                middle_builder == nullptr ? nullptr : middle_builder->createNetwork()};
+            std::unique_ptr<infer1::IBuilderConfig> middle_config {
+                middle_builder == nullptr ? nullptr :
+                    middle_builder->createBuilderConfig()};
+            std::unique_ptr<onnxparser::IParser> middle_parser {
+                middle_network == nullptr ? nullptr :
+                    onnxparser::createParser(
+                        *middle_network, sample::gLogger.getLogger())};
+            if (middle_builder == nullptr || middle_network == nullptr ||
+                middle_config == nullptr || middle_parser == nullptr ||
+                onnx_parser(onnx_model_path_, middle_builder.get(),
+                            middle_network.get(), middle_parser.get()) != 0 ||
+                middle_network->getNbOutputs() != 1) {
+                std::cerr << "Unable to create the YOLOv8 middle stage."
+                          << std::endl;
+                return false;
+            }
+            middle_network->unmarkOutput(*middle_network->getOutput(0));
+            infer1::ITensor* middle_original_input = findTensorByName(
+                *middle_network, input_spec.tensor_name);
+            if (middle_original_input == nullptr) return false;
+            infer1::ITensor* middle_input = middle_network->addInput(
+                input_spec.input_name.c_str(), infer1::DataType::kBF,
+                input_spec.dimensions);
+            if (middle_input == nullptr) return false;
+            middle_input->setAllowedFormats(linear);
+            infer1::IIdentityLayer* middle_materialize =
+                middle_network->addIdentity(*middle_input);
+            if (middle_materialize == nullptr) return false;
+            middle_materialize->setPrecision(infer1::DataType::kFLOAT);
+            middle_materialize->setOutputType(0, infer1::DataType::kFLOAT);
+            middle_materialize->getOutput(0)->setType(infer1::DataType::kFLOAT);
+            middle_materialize->getOutput(0)->setName(
+                "yolov8_middle_input_materialized_fp32");
+            infer1::IIdentityLayer* middle_restore =
+                middle_network->addIdentity(*middle_materialize->getOutput(0));
+            if (middle_restore == nullptr) return false;
+            middle_restore->setPrecision(infer1::DataType::kBF);
+            middle_restore->setOutputType(0, infer1::DataType::kBF);
+            middle_restore->getOutput(0)->setType(infer1::DataType::kBF);
+            middle_restore->getOutput(0)->setName(
+                "yolov8_middle_input_materialized_bf16");
+            for (int layer_index = 0;
+                 layer_index < middle_network->getNbLayers(); ++layer_index) {
+                infer1::ILayer* layer = middle_network->getLayer(layer_index);
+                for (int input_index = 0;
+                     input_index < layer->getNbInputs(); ++input_index) {
+                    if (layer->getInput(input_index) == middle_original_input) {
+                        layer->setInput(
+                            input_index, *middle_restore->getOutput(0));
+                    }
+                }
+            }
+            for (std::size_t output_index = 1U;
+                 output_index < frontier_specs.size(); ++output_index) {
+                const FrontierSpec& output_spec = frontier_specs[output_index];
+                infer1::ITensor* middle_original_output = findTensorByName(
+                    *middle_network, output_spec.tensor_name);
+                if (middle_original_output == nullptr) return false;
+                for (int part = 0; part < output_spec.part_count; ++part) {
+                    infer1::Dims start{};
+                    infer1::Dims size = output_spec.dimensions;
+                    infer1::Dims stride{};
+                    start.nbDims = output_spec.dimensions.nbDims;
+                    stride.nbDims = output_spec.dimensions.nbDims;
+                    for (int axis = 0;
+                         axis < output_spec.dimensions.nbDims; ++axis) {
+                        start.d[axis] = 0;
+                        stride.d[axis] = 1;
+                    }
+                    start.d[0] = part * output_spec.channels_per_part;
+                    size.d[0] = output_spec.channels_per_part;
+                    infer1::ISliceLayer* output = middle_network->addSlice(
+                        *middle_original_output, start, size, stride);
+                    if (output == nullptr) return false;
+                    output->setPrecision(infer1::DataType::kBF);
+                    output->setOutputType(0, infer1::DataType::kBF);
+                    output->getOutput(0)->setType(infer1::DataType::kBF);
+                    output->getOutput(0)->setAllowedFormats(linear);
+                    const std::size_t boundary_index =
+                        output_spec.first_part + static_cast<std::size_t>(part);
+                    output->getOutput(0)->setName(
+                        stage_boundary_names_[boundary_index].c_str());
+                    middle_network->markOutput(*output->getOutput(0));
+                }
+            }
+            middle_builder->setMaxBatchSize(1);
+            middle_config->setMaxWorkspaceSize((size_t)1_GiB);
+            middle_config->setFlag(BuilderFlag::kBF16);
+            middle_engine_ptr_ = std::shared_ptr<infer1::IEngine>(
+                middle_builder->buildEngineWithConfig(
+                    *middle_network, *middle_config));
+            if (middle_engine_ptr_ == nullptr) {
+                std::cerr << "Unable to build the YOLOv8 middle stage."
+                          << std::endl;
+                return false;
+            }
+        }
+
+        for (std::size_t tensor_index = 0;
+             tensor_index < frontier_specs.size(); ++tensor_index) {
+            const FrontierSpec& spec = frontier_specs[tensor_index];
+            infer1::ITensor* original = findTensorByName(*network, spec.tensor_name);
+            if (original == nullptr) return false;
+            infer1::ITensor* stage_input = network->addInput(
+                spec.input_name.c_str(), infer1::DataType::kBF, spec.dimensions);
+            if (stage_input == nullptr) return false;
+            stage_input->setAllowedFormats(linear);
+            infer1::IIdentityLayer* materialize = network->addIdentity(*stage_input);
+            if (materialize == nullptr) return false;
+            materialize->setPrecision(infer1::DataType::kFLOAT);
+            materialize->setOutputType(0, infer1::DataType::kFLOAT);
+            materialize->getOutput(0)->setType(infer1::DataType::kFLOAT);
+            const std::string materialized_name =
+                "yolov8_stage_frontier_" + std::to_string(tensor_index) +
+                "_materialized_fp32";
+            materialize->getOutput(0)->setName(materialized_name.c_str());
+            infer1::IIdentityLayer* restore_bf16 = network->addIdentity(
+                *materialize->getOutput(0));
+            if (restore_bf16 == nullptr) return false;
+            restore_bf16->setPrecision(infer1::DataType::kBF);
+            restore_bf16->setOutputType(0, infer1::DataType::kBF);
+            restore_bf16->getOutput(0)->setType(infer1::DataType::kBF);
+            const std::string restored_name =
+                "yolov8_stage_frontier_" + std::to_string(tensor_index) +
+                "_materialized_bf16";
+            restore_bf16->getOutput(0)->setName(restored_name.c_str());
+            for (int layer_index = 0; layer_index < network->getNbLayers(); ++layer_index) {
+                infer1::ILayer* layer = network->getLayer(layer_index);
+                for (int input_index = 0; input_index < layer->getNbInputs();
+                     ++input_index) {
+                    if (layer->getInput(input_index) == original) {
+                        layer->setInput(input_index, *restore_bf16->getOutput(0));
+                    }
                 }
             }
         }
         staged_backbone_ = true;
         std::cout << "[ENGINE  ] SRAM-safe early-backbone frontier: "
                   << stage_boundary_names_.size()
-                  << " BF16 parts joined in device DDR; largest="
-                  << (static_cast<double>(stage_boundary_bytes_.front()) /
+                  << " BF16 parts across " << frontier_specs.size()
+                  << " tensors joined in device DDR; largest="
+                  << (static_cast<double>(*std::max_element(
+                          stage_boundary_bytes_.begin(),
+                          stage_boundary_bytes_.end())) /
                       static_cast<double>(1024U * 1024U))
                   << " MiB" << std::endl;
     }
 
     network->unmarkOutput(*raw_output);
-    if (split_dfl_frontier) {
+    if (planar_dfl_output) {
         const std::string first_regression_suffix = "/Reshape_output_0";
         infer1::ITensor* first_regression = findTensorBySuffixAndShape(
             *network, first_regression_suffix, 64);
@@ -526,6 +771,13 @@ bool RppInferEngine::init()
         if (backbone_buffer_ptr_ == nullptr) return false;
         backbone_context_ptr_.reset(backbone_engine_ptr_->createExecutionContext());
         if (backbone_context_ptr_ == nullptr) return false;
+        if (middle_engine_ptr_ != nullptr) {
+            middle_buffer_ptr_ =
+                std::make_shared<samplesCommon::RppBufferManager>(middle_engine_ptr_);
+            if (middle_buffer_ptr_ == nullptr) return false;
+            middle_context_ptr_.reset(middle_engine_ptr_->createExecutionContext());
+            if (middle_context_ptr_ == nullptr) return false;
+        }
 
         for (int index = 0; index < backbone_engine_ptr_->getNbBindings(); ++index) {
             if (!backbone_engine_ptr_->bindingIsInput(index)) continue;
@@ -539,16 +791,22 @@ bool RppInferEngine::init()
         }
         constexpr std::size_t kBoundaryAllocationUnit = 1U * 1024U * 1024U;
         stage_boundary_buffers_.reserve(stage_boundary_names_.size());
+        stage_boundary_from_middle_.reserve(stage_boundary_names_.size());
         for (std::size_t boundary_index = 0;
              boundary_index < stage_boundary_names_.size(); ++boundary_index) {
             const std::string& boundary_name =
                 stage_boundary_names_[boundary_index];
             const int backbone_output_index =
                 backbone_engine_ptr_->getBindingIndex(boundary_name.c_str());
-            const std::size_t logical_bytes =
-                backbone_buffer_ptr_->size(boundary_name);
-            if (backbone_output_index < 0 ||
-                logical_bytes == samplesCommon::RppBufferManager::kINVALID_SIZE_VALUE) {
+            const int middle_output_index = middle_engine_ptr_ == nullptr
+                ? -1 : middle_engine_ptr_->getBindingIndex(boundary_name.c_str());
+            const bool from_middle = middle_output_index >= 0;
+            if ((backbone_output_index >= 0) == from_middle) return false;
+            const auto& producer_buffers = from_middle
+                ? middle_buffer_ptr_ : backbone_buffer_ptr_;
+            const std::size_t logical_bytes = producer_buffers->size(boundary_name);
+            if (logical_bytes ==
+                samplesCommon::RppBufferManager::kINVALID_SIZE_VALUE) {
                 return false;
             }
             if (boundary_index >= stage_boundary_bytes_.size() ||
@@ -571,17 +829,19 @@ bool RppInferEngine::init()
                 return false;
             }
             stage_boundary_buffers_.push_back(boundary);
-            backbone_buffer_ptr_->getDeviceBindings()[
-                static_cast<std::size_t>(backbone_output_index)] = boundary;
+            stage_boundary_from_middle_.push_back(from_middle);
+            producer_buffers->getDeviceBindings()[static_cast<std::size_t>(
+                from_middle ? middle_output_index : backbone_output_index)] = boundary;
         }
-        const int stage_input_index =
-            engine_ptr_->getBindingIndex(stage_combined_name_.c_str());
-        if (stage_input_index < 0 || stage_combined_bytes_ == 0U) {
+        if (stage_combined_bytes_ == 0U || stage_input_names_.empty() ||
+            stage_input_names_.size() != stage_input_offsets_.size()) {
             std::cerr << "Unable to allocate the combined YOLOv8 stage boundary."
                       << std::endl;
             return false;
         }
         stage_direct_boundary_binding_ =
+            stage_input_names_.size() == 1U &&
+            stage_input_offsets_[0] == 0U &&
             stage_boundary_buffers_.size() == 1U &&
             stage_boundary_offsets_.size() == 1U &&
             stage_boundary_bytes_.size() == 1U &&
@@ -599,8 +859,34 @@ bool RppInferEngine::init()
                       << std::endl;
             return false;
         }
-        buffer_ptr_->getDeviceBindings()[static_cast<std::size_t>(stage_input_index)] =
-            stage_combined_buffer_;
+        for (std::size_t input_index = 0;
+             input_index < stage_input_names_.size(); ++input_index) {
+            const int binding_index = engine_ptr_->getBindingIndex(
+                stage_input_names_[input_index].c_str());
+            if (binding_index < 0 ||
+                stage_input_offsets_[input_index] >= stage_combined_bytes_) {
+                std::cerr << "Unable to bind YOLOv8 stage frontier input: "
+                          << stage_input_names_[input_index] << std::endl;
+                return false;
+            }
+            buffer_ptr_->getDeviceBindings()[
+                static_cast<std::size_t>(binding_index)] =
+                static_cast<void*>(
+                    static_cast<char*>(stage_combined_buffer_) +
+                    stage_input_offsets_[input_index]);
+        }
+        if (middle_engine_ptr_ != nullptr) {
+            const int middle_input_index = middle_engine_ptr_->getBindingIndex(
+                stage_input_names_.front().c_str());
+            if (middle_input_index < 0 || stage_input_offsets_.front() != 0U) {
+                std::cerr << "Unable to bind YOLOv8 middle-stage input."
+                          << std::endl;
+                return false;
+            }
+            middle_buffer_ptr_->getDeviceBindings()[
+                static_cast<std::size_t>(middle_input_index)] =
+                stage_combined_buffer_;
+        }
     }
     return !input_name_.empty();
 }
@@ -640,7 +926,11 @@ std::vector<const void*> RppInferEngine::getPlanarDflOutputDeviceBuffers() const
 bool RppInferEngine::ensureExecutionContext()
 {
     if (context_ptr_ != nullptr &&
-        (!staged_backbone_ || backbone_context_ptr_ != nullptr)) return true;
+        (!staged_backbone_ ||
+         (backbone_context_ptr_ != nullptr &&
+          (middle_engine_ptr_ == nullptr || middle_context_ptr_ != nullptr)))) {
+        return true;
+    }
     if (engine_ptr_ == nullptr) return false;
     if (context_ptr_ == nullptr) {
         context_ptr_.reset(engine_ptr_->createExecutionContext());
@@ -649,8 +939,13 @@ bool RppInferEngine::ensureExecutionContext()
         if (backbone_engine_ptr_ == nullptr) return false;
         backbone_context_ptr_.reset(backbone_engine_ptr_->createExecutionContext());
     }
+    if (middle_engine_ptr_ != nullptr && middle_context_ptr_ == nullptr) {
+        middle_context_ptr_.reset(middle_engine_ptr_->createExecutionContext());
+    }
     return context_ptr_ != nullptr &&
-        (!staged_backbone_ || backbone_context_ptr_ != nullptr);
+        (!staged_backbone_ ||
+         (backbone_context_ptr_ != nullptr &&
+          (middle_engine_ptr_ == nullptr || middle_context_ptr_ != nullptr)));
 }
 
 /**
@@ -669,13 +964,15 @@ bool RppInferEngine::enqueueContext(rtStream_t stream)
         sample::LOG_ERROR() << "YOLOv8 backbone stage inference failed." << std::endl;
         return false;
     }
-    if (staged_backbone_ && !stage_direct_boundary_binding_) {
+    const auto join_stage_outputs = [&](bool from_middle) {
         if (stage_combined_buffer_ == nullptr ||
             stage_boundary_buffers_.size() != stage_boundary_offsets_.size() ||
-            stage_boundary_buffers_.size() != stage_boundary_bytes_.size()) {
+            stage_boundary_buffers_.size() != stage_boundary_bytes_.size() ||
+            stage_boundary_buffers_.size() != stage_boundary_from_middle_.size()) {
             return false;
         }
         for (std::size_t index = 0; index < stage_boundary_buffers_.size(); ++index) {
+            if (stage_boundary_from_middle_[index] != from_middle) continue;
             void* destination = static_cast<void*>(
                 static_cast<char*>(stage_combined_buffer_) +
                 stage_boundary_offsets_[index]);
@@ -687,6 +984,21 @@ bool RppInferEngine::enqueueContext(rtStream_t stream)
                 return false;
             }
         }
+        return true;
+    };
+    if (staged_backbone_ && !stage_direct_boundary_binding_ &&
+        !join_stage_outputs(false)) {
+        return false;
+    }
+    if (middle_context_ptr_ != nullptr) {
+        if (!middle_context_ptr_->enqueue(
+                1, middle_buffer_ptr_->getDeviceBindings().data(),
+                stream, nullptr)) {
+            sample::LOG_ERROR() << "YOLOv8 middle stage inference failed."
+                                << std::endl;
+            return false;
+        }
+        if (!join_stage_outputs(true)) return false;
     }
     const bool ok = context_ptr_->enqueue(
         1, buffer_ptr_->getDeviceBindings().data(), stream, nullptr);

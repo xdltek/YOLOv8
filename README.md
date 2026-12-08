@@ -9,6 +9,8 @@ Language switch: click [English](#english) or [中文](#chinese) to jump to the 
 This repository is a C++ demo for running a YOLOv8 object detection model through OpenRT on RPP accelerator hardware.
 It helps users quickly build the project, run inference with default settings, and reuse the source code for edge inference applications.
 
+Branch `1.6.12` is qualified with SDK 1.6.12.1 for static COCO80 YOLOv8n/s/m/l/x detection at 640×640, 1280×1024, 1920×1088, and 2560×1440. See [Validated Models](#validated-models) for the exact contracts, performance data, and numerical boundaries.
+
 **Table Of Contents**
 
 - [Quick Start](#quick-start)
@@ -55,7 +57,7 @@ scripts/run.sh --model /path/to/model.onnx --demo yuv
 scripts/benchmark.sh --model /path/to/model.onnx
 ```
 
-`scripts/run.sh` resolves paths from the repository root and runs `rgb` and `yuv` serially unless one workload is selected. Each workload executable is a separate process and initializes its own in-memory engine. Pass the model through `-m/--model`; when that option is omitted, the script uses `weights/yolov8s.onnx` only if the user has placed that local file there. Reference inputs come from `build/assets`, and rendered images are written to `build/output`. If `/usr/local/rpp/bin/rpp_server` exists, the script ensures it is running before launch and writes its log to `build/logs/rpp_server.log`.
+`scripts/run.sh` resolves paths from the repository root and runs `rgb` and `yuv` serially unless one workload is selected. Each workload executable is a separate process and initializes its own in-memory execution plan. Pass the model through `-m/--model`; when that option is omitted, the script uses `weights/yolov8s.onnx` only if the user has placed that local file there. Reference inputs come from `build/assets`, and rendered images are written to `build/output`. If `/usr/local/rpp/bin/rpp_server` exists, the script ensures it is running before launch and writes its log to `build/logs/rpp_server.log`.
 
 `scripts/benchmark.sh` saves the full console log to `build/logs/benchmark_<demo>_<timestamp>.log`.
 
@@ -89,8 +91,8 @@ scripts/benchmark.sh --model /path/to/model.onnx
                                           v
 +-------------------------+    +-------------------------+    +-------------------------+
 | rpp/preprocess          | -> | rpp/inference           | -> | rpp/postprocess         |
-| H2D, resize, letterbox, |    | build/reuse in-memory   |    | class filter, selected  |
-| color conversion, NCHW |    | OpenRT BF16 engine      |    | DFL, opt_nms, D2H       |
+| H2D, padding bands,     |    | SRAM-planned 1/2/3      |    | class filter, selected  |
+| resize/color, FP32 NCHW |    | in-memory BF16 stages   |    | DFL, opt_nms, D2H       |
 +-------------------------+    +-------------------------+    +------------+------------+
                                                                           |
                                                                           v
@@ -117,12 +119,13 @@ YOLOv8/
 │   ├── preprocess/                 # RPP input preprocessing and kernels
 │   ├── inference/                  # Model-independent OpenRT wrapper
 │   └── postprocess/                # YOLOv8 decode, compact, and opt_nms
-├── third_party/rpp_nms_opt/        # Project-local optimized NMS implementation
-├── 3rd_party/argparse/             # Command-line parser dependency
+├── third_party/
+│   ├── argparse/                   # Command-line parser dependency
+│   └── rpp_nms_opt/                # Project-local optimized NMS implementation
 ├── tools/validation/               # Model-contract and numerical checks
 ├── assets/                         # Sample RGB image and I420 frame
 ├── weights/                        # Optional local models; ignored by Git
-├── docs/                           # Public API, design, and performance documents
+├── docs/                           # Public API and design documentation
 ├── README.md                       # Build, run, integration, and validation guide
 └── ReleaseNote.md                  # Release history and validation changes
 ```
@@ -207,21 +210,23 @@ Each script supports `-h` and `--help`.
 
 ## Direct Binary Usage
 
-The scripts are the recommended first-use entry point because they resolve paths and protect the `rpp_server` startup flow. After building, users can also run the demo binaries directly from the repository root by passing explicit paths:
+The scripts are the recommended first-use entry point because they resolve paths, protect the `rpp_server` startup flow, and keep SDK-generated temporary files inside the build directory. To run the binaries directly, use the build directory as the working directory:
 
 ```shell
-build/bin/yolov8_rgb_image_demo \
+cd build
+
+bin/yolov8_rgb_image_demo \
   -m /path/to/yolov8_model.onnx \
-  -i build/assets/test.jpg \
-  -o build/output/output_rgb.jpg \
+  -i assets/test.jpg \
+  -o output/output_rgb.jpg \
   -l 1
 
-build/bin/yolov8_yuv_frame_demo \
+bin/yolov8_yuv_frame_demo \
   -m /path/to/yolov8_model.onnx \
-  -i build/assets/test_0.yuv \
+  -i assets/test_0.yuv \
   --yuv-width 1280 \
   --yuv-height 720 \
-  -o build/output/output_yuv.jpg \
+  -o output/output_yuv.jpg \
   -l 1
 ```
 
@@ -229,7 +234,7 @@ When running binaries directly, make sure `rpp_server` is already running if the
 
 ### In-Memory OpenRT Engine
 
-At process startup, the application builds one BF16 OpenRT engine directly from the complete original ONNX graph. The engine remains resident in the `YoloV8Pipeline` instance and is reused for every frame processed by that instance. No persistent engine file is required or generated.
+At process startup, the application parses the complete original ONNX graph and builds its BF16 execution plan in memory. Profiles whose planned frontier and planar-output footprint is within the validated SRAM and numerical gates use one engine. Wider profiles use two device-connected engines; profiles whose later backbone peak also exceeds the planning gate use three. The complete live DAG frontier is retained in device DDR, and each frontier tensor is exposed through bounded BF16 bindings. The initialized engine set remains resident in the `YoloV8Pipeline` instance and is reused for every frame processed by that instance. The customer ONNX file is not rewritten, and no persistent engine file is required or generated.
 
 Engine construction is excluded from the reported per-frame latency. Production integrations should initialize one long-lived pipeline and submit frames to it continuously instead of recreating the pipeline for every frame.
 
@@ -257,15 +262,16 @@ For full command-line options and expected output, see the per-demo guides:
                                 v
               +-----------------------------------+
               | rpp/preprocess/RppYoloPreprocessor|
-              | H2D -> letterbox -> color convert |
-              | -> normalize -> FP32 NCHW tensor  |
+              | one H2D to DDR -> DDR to SRAM     |
+              | -> padding bands + resize/color   |
+              | -> normalize -> FP32 NCHW binding |
               +-----------------+-----------------+
                                 |
                                 v
               +-----------------------------------+
               | rpp/inference/RppInferEngine      |
-              | Build one in-memory BF16 engine   |
-              | from ONNX and execute inference   |
+              | Build SRAM-planned BF16 execution |
+              | one, two, or three device engines |
               +-----------------+-----------------+
                                 |
                                 v
@@ -287,7 +293,7 @@ For full command-line options and expected output, see the per-demo guides:
 Each measured frame follows one fixed host/device transfer path:
 
 ```text
-Host input -- one H2D --> RPP preprocess -> OpenRT inference -> RPP postprocess/opt_nms -- one compact D2H --> Host detections
+Host input -- one H2D --> device DDR -> RPP preprocess in SRAM -> OpenRT SRAM-planned inference -> RPP postprocess/opt_nms -- one compact D2H --> Host detections
 ```
 
 ## Key Source Files
@@ -335,7 +341,7 @@ For a new YOLOv8-style application:
 - Release qualification covers the static COCO80 detection contracts listed under [Validated Models](#validated-models). Dynamic shapes, non-detection tasks, custom-class heads, and unlisted resolutions require separate validation.
 - Supported output heads contain four pixel-space `xywh` channels followed by class scores, without embedded NMS.
 - The repository does not distribute, download, or verify ONNX model files.
-- BF16 inference can move low-confidence detections across the configured `0.25` threshold. All qualified profiles produced non-empty detections in the release checks, but dataset-level mAP validation is required before claiming statistical accuracy equivalence to FP32 ONNX Runtime.
+- BF16 inference can move low-confidence detections across the configured `0.25` threshold. Functional checks therefore compare detections with the FP32 reference and document threshold-boundary differences; dataset-level mAP validation is required before claiming statistical accuracy equivalence.
 - Reported performance is reference validation data. Revalidate it on the target hardware and software stack.
 
 ## Troubleshooting
@@ -350,35 +356,43 @@ For a new YOLOv8-style application:
 
 ### SDK 1.6.12.1 validation on branch 1.6.12
 
-The application was qualified with static, simplified COCO80 YOLOv8n/s/m/l/x detection models at 640×640, 1280×1024, and 1920×1088. Large profiles expose the three regression and three class planes before the final integrated detect output. RPP retains all three class planes in one bounded SRAM workspace, applies the class-confidence threshold and stable index scan, decodes DFL only for qualified rows, and packs all three scales with one fused row kernel and one record kernel before project-local `opt_nms`. Preprocessing and postprocessing keep each planned SRAM workspace within 22 MiB, with one input H2D and one compact-result D2H per frame. The customer ONNX file is not rewritten.
+The release matrix covers static, simplified COCO80 YOLOv8n/s/m/l/x detection models at 640×640, 1280×1024, 1920×1088, and 2560×1440. Large profiles expose the three regression and three class planes before the final integrated detect output. The tensor-shape planner selects one, two, or three in-memory engines and preserves the complete live DAG frontier in device DDR. The three-engine path is selected for YOLOv8x at 2560×1440; other verified profiles use the smallest passing plan. No intermediate tensor returns to Host. Preprocessing clears only the actual letterbox padding bands before writing the resized content. RPP retains all three class planes in one bounded SRAM workspace, applies the class-confidence threshold and stable index scan, decodes DFL only for qualified rows, and packs all three scales before project-local `opt_nms`. Preprocessing and postprocessing keep each planned SRAM workspace within 22 MiB, with one input H2D and one compact-result D2H per frame. The customer ONNX file is not rewritten.
 
 | Model family | Input tensor | ONNX output | RGB validation | I420 validation | Status |
 |---|---|---|---|---|---|
 | YOLOv8n/s/m/l/x | `[1,3,640,640]` | `[1,84,8400]` | 20 measured frames, non-empty detections, rendered output | Functional result check | PASS |
 | YOLOv8n/s/m/l/x | `[1,3,1024,1280]` | `[1,84,26880]` | 20 measured frames, non-empty detections, rendered output | Functional result check | PASS |
 | YOLOv8n/s/m/l/x | `[1,3,1088,1920]` | `[1,84,42840]` | 20 measured frames, non-empty detections, rendered output | Functional result check | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1440,2560]` | `[1,84,75600]` | 20 measured frames, non-empty detections, rendered output | Functional result and FP32-reference check | PASS |
 
-All 15 model profiles completed RGB and I420 inference, for 30/30 successful workload combinations. Every combination produced non-empty detections and a rendered result without an SRAM or queue failure. All 30 detection JSON files remained byte-identical to the accepted selected-only DFL baseline at commit `15aea8e`; frozen 1920×1088 YOLOv8n RGB/I420 results also remain byte-identical to commit `8f93c25`. Comparison with FP32 ONNX Runtime found several low-confidence differences near the `0.25` threshold; retained raw-output diagnostics locate those differences in BF16 inference before DFL decode and NMS. These single-image checks are accepted as the functional delivery gate for this release. Dataset-level mAP remains the required gate for any statistical accuracy-equivalence claim.
+All 20 model profiles completed RGB and I420 inference, for 40/40 successful workload combinations without an SRAM or queue failure. Each RGB profile completed one warmup plus 20 measured frames and produced non-empty detections and a rendered result. The supplied I420 frame also produced the expected rendered result for every profile; YOLOv8m at 2560×1440 produced zero detections in both the application and FP32 reference. The first 30 RGB/I420 detection JSON files remained byte-identical to the accepted selected-only DFL baseline at commit `15aea8e`; frozen 1920×1088 YOLOv8n RGB/I420 results also remain byte-identical to commit `8f93c25`.
+
+Comparison with FP32 ONNX Runtime found several low-confidence differences near the `0.25` threshold; retained raw-output diagnostics locate those differences in BF16 inference before DFL decode and NMS. At 2560×1440, YOLOv8x RGB matched all 13 FP32 detections at `score >= 0.30` with minimum IoU 0.9715; at the runtime threshold of 0.25, one additional BF16 boundary detection was present. The I420 result matched FP32 at `score >= 0.35`; the FP32-only second detection had confidence 0.3179. These single-input checks are accepted as the functional delivery gate for this release. Dataset-level mAP remains the required gate for any statistical accuracy-equivalence claim.
 
 #### SDK 1.6.12.1 RGB performance
 
 | Model | Preprocess | Model | Postprocess | End-to-end | End-to-end FPS | OpenRT model FPS | Accelerator compute FPS |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| YOLOv8n 640×640 | 1.175 ms | 3.359 ms | 7.201 ms | 14.980 ms | 66.756 | 297.685 | 85.215 |
-| YOLOv8s 640×640 | 1.163 ms | 5.240 ms | 7.458 ms | 17.101 ms | 58.476 | 190.827 | 72.140 |
-| YOLOv8m 640×640 | 1.162 ms | 14.057 ms | 8.884 ms | 27.398 ms | 36.498 | 71.139 | 41.489 |
-| YOLOv8l 640×640 | 1.213 ms | 24.063 ms | 8.420 ms | 37.320 ms | 26.796 | 41.558 | 29.677 |
-| YOLOv8x 640×640 | 1.161 ms | 39.702 ms | 8.230 ms | 52.783 ms | 18.945 | 25.187 | 20.369 |
-| YOLOv8n 1280×1024 | 3.199 ms | 9.401 ms | 12.357 ms | 28.511 ms | 35.075 | 106.377 | 40.071 |
-| YOLOv8s 1280×1024 | 3.125 ms | 21.874 ms | 11.058 ms | 39.095 ms | 25.579 | 45.717 | 27.734 |
-| YOLOv8m 1280×1024 | 3.136 ms | 48.909 ms | 11.311 ms | 66.446 ms | 15.050 | 20.446 | 15.784 |
-| YOLOv8l 1280×1024 | 3.138 ms | 80.982 ms | 12.894 ms | 100.548 ms | 9.945 | 12.348 | 10.308 |
-| YOLOv8x 1280×1024 | 3.180 ms | 133.604 ms | 13.387 ms | 153.792 ms | 6.502 | 7.485 | 6.659 |
-| YOLOv8n 1920×1088 | 4.712 ms | 18.223 ms | 14.260 ms | 40.818 ms | 24.499 | 54.877 | 26.886 |
-| YOLOv8s 1920×1088 | 4.643 ms | 32.766 ms | 13.301 ms | 54.564 ms | 18.327 | 30.520 | 19.720 |
-| YOLOv8m 1920×1088 | 4.683 ms | 80.013 ms | 14.663 ms | 103.159 ms | 9.694 | 12.498 | 10.065 |
-| YOLOv8l 1920×1088 | 4.706 ms | 136.815 ms | 14.689 ms | 160.027 ms | 6.249 | 7.309 | 6.402 |
-| YOLOv8x 1920×1088 | 4.691 ms | 224.797 ms | 14.677 ms | 247.865 ms | 4.034 | 4.448 | 4.096 |
+| YOLOv8n 640×640 | 1.077 ms | 3.307 ms | 6.139 ms | 13.248 ms | 75.485 | 302.384 | 95.030 |
+| YOLOv8s 640×640 | 1.078 ms | 5.178 ms | 6.188 ms | 15.201 ms | 65.783 | 193.128 | 80.360 |
+| YOLOv8m 640×640 | 1.075 ms | 13.775 ms | 6.388 ms | 23.998 ms | 41.671 | 72.597 | 47.085 |
+| YOLOv8l 640×640 | 1.074 ms | 23.668 ms | 6.476 ms | 34.034 ms | 29.383 | 42.251 | 32.033 |
+| YOLOv8x 640×640 | 1.072 ms | 39.357 ms | 6.426 ms | 49.677 ms | 20.130 | 25.408 | 21.342 |
+| YOLOv8n 1280×1024 | 2.738 ms | 9.593 ms | 10.581 ms | 25.748 ms | 38.838 | 104.245 | 43.645 |
+| YOLOv8s 1280×1024 | 2.742 ms | 19.268 ms | 10.675 ms | 35.558 ms | 28.123 | 51.900 | 30.595 |
+| YOLOv8m 1280×1024 | 2.750 ms | 48.947 ms | 10.679 ms | 65.288 ms | 15.317 | 20.430 | 16.032 |
+| YOLOv8l 1280×1024 | 2.754 ms | 80.671 ms | 10.792 ms | 97.126 ms | 10.296 | 12.396 | 10.614 |
+| YOLOv8x 1280×1024 | 2.740 ms | 133.396 ms | 10.862 ms | 149.866 ms | 6.673 | 7.496 | 6.803 |
+| YOLOv8n 1920×1088 | 4.345 ms | 16.449 ms | 11.382 ms | 35.088 ms | 28.500 | 60.793 | 31.079 |
+| YOLOv8s 1920×1088 | 4.344 ms | 30.709 ms | 11.542 ms | 49.460 ms | 20.218 | 32.563 | 21.462 |
+| YOLOv8m 1920×1088 | 4.349 ms | 79.761 ms | 11.406 ms | 98.464 ms | 10.156 | 12.537 | 10.469 |
+| YOLOv8l 1920×1088 | 4.343 ms | 136.581 ms | 11.520 ms | 155.386 ms | 6.436 | 7.322 | 6.560 |
+| YOLOv8x 1920×1088 | 4.356 ms | 224.583 ms | 11.643 ms | 243.501 ms | 4.107 | 4.453 | 4.157 |
+| YOLOv8n 2560×1440 | 6.714 ms | 33.300 ms | 12.732 ms | 55.653 ms | 17.968 | 30.030 | 18.959 |
+| YOLOv8s 2560×1440 | 6.692 ms | 61.715 ms | 12.664 ms | 84.045 ms | 11.898 | 16.204 | 12.335 |
+| YOLOv8m 2560×1440 | 6.729 ms | 154.089 ms | 12.779 ms | 176.574 ms | 5.663 | 6.490 | 5.760 |
+| YOLOv8l 2560×1440 | 6.831 ms | 253.564 ms | 14.747 ms | 278.893 ms | 3.586 | 3.944 | 3.634 |
+| YOLOv8x 2560×1440 | 6.756 ms | 412.178 ms | 15.610 ms | 438.413 ms | 2.281 | 2.426 | 2.301 |
 
 Each result is the average of 20 measured RGB frames after one complete-pipeline warmup. Engine construction and visualization are excluded. H2D, preprocessing, model, postprocessing, and D2H stage times use timing-enabled RPP runtime events on the execution stream. End-to-end time uses a Host monotonic clock and includes the single H2D, all RPP/OpenRT processing, the single compact D2H, host result parsing, and runtime submission overhead. `OpenRT model FPS` is calculated from model execution only. `Accelerator compute FPS` covers RPP preprocessing, model execution, and RPP postprocessing while excluding Host/Device boundary transfers and host work.
 
@@ -392,7 +406,7 @@ Export a YOLOv8 **detection** model with the following contract:
 
 | Setting | Required value |
 |---|---|
-| Input | FP32 NCHW `[1,3,H,W]`; validated at 640×640, 1280×1024, and 1920×1088 |
+| Input | FP32 NCHW `[1,3,H,W]`; release-qualified at 640×640, 1280×1024, 1920×1088, and 2560×1440 |
 | Output | FP32 `[1,4+classes,N]` or `[1,N,4+classes]` |
 | Batch size | `1` |
 | Input dimensions | Static |
@@ -457,6 +471,7 @@ For a standard COCO model, the output contains four pixel-space `xywh` channels 
 | 640×640 | `imgsz=640` | `[1,3,640,640]` | `[1,84,8400]` |
 | 1280×1024 | `imgsz=1024,1280` | `[1,3,1024,1280]` | `[1,84,26880]` |
 | 1920×1088 | `imgsz=1088,1920` | `[1,3,1088,1920]` | `[1,84,42840]` |
+| 2560×1440 | `imgsz=1440,2560` | `[1,3,1440,2560]` | `[1,84,75600]` |
 
 Custom-class detection heads use `[1,4+classes,N]`, but require separate release validation. COCO class names are displayed automatically.
 
@@ -479,6 +494,8 @@ scripts/run.sh \
 ![XDL Logo](docs/logo/logo_color_horizontal.png)
 
 本仓库是一个 C++ YOLOv8 目标检测 demo，通过 OpenRT 在 RPP 加速器硬件上运行。它用于帮助用户快速构建工程、使用默认配置运行推理，并复用源码开发边缘推理应用。
+
+`1.6.12` 分支已在 SDK 1.6.12.1 上完成资格验证，支持 640×640、1280×1024、1920×1088 和 2560×1440 下的静态 COCO80 YOLOv8n/s/m/l/x 检测模型。准确的模型契约、性能数据和数值边界见[已验证模型](#已验证模型)。
 
 **目录**
 
@@ -526,7 +543,7 @@ scripts/run.sh --model /path/to/model.onnx --demo yuv
 scripts/benchmark.sh --model /path/to/model.onnx
 ```
 
-`scripts/run.sh` 会从仓库根目录解析路径；未显式选择 workload 时会串行运行 `rgb` 和 `yuv`。两个 workload 可执行程序是独立进程，各自初始化一个内存 engine。通常通过 `-m/--model` 指定模型；省略该参数时，仅当用户已自行放置 `weights/yolov8s.onnx`，脚本才使用该本地 fallback。参考输入从 `build/assets` 读取，绘制结果写入 `build/output`。如果存在 `/usr/local/rpp/bin/rpp_server`，脚本会在启动前确保服务运行，并把日志写入 `build/logs/rpp_server.log`。
+`scripts/run.sh` 会从仓库根目录解析路径；未显式选择 workload 时会串行运行 `rgb` 和 `yuv`。两个 workload 可执行程序是独立进程，各自初始化自己的内存执行计划。通常通过 `-m/--model` 指定模型；省略该参数时，仅当用户已自行放置 `weights/yolov8s.onnx`，脚本才使用该本地 fallback。参考输入从 `build/assets` 读取，绘制结果写入 `build/output`。如果存在 `/usr/local/rpp/bin/rpp_server`，脚本会在启动前确保服务运行，并把日志写入 `build/logs/rpp_server.log`。
 
 `scripts/benchmark.sh` 会把完整控制台日志保存到 `build/logs/benchmark_<demo>_<timestamp>.log`。
 
@@ -560,8 +577,8 @@ scripts/benchmark.sh --model /path/to/model.onnx
                                           v
 +-------------------------+    +-------------------------+    +-------------------------+
 | rpp/preprocess          | -> | rpp/inference           | -> | rpp/postprocess         |
-| H2D、缩放、letterbox、  |    | 构建并复用内存常驻      |    | 类别筛选、命中候选 DFL、|
-| 颜色转换、NCHW          |    | OpenRT BF16 engine      |    | opt_nms、紧凑结果 D2H   |
+| H2D、padding 区域清零、 |    | SRAM 规划的 1/2/3 engine|    | 类别筛选、命中候选 DFL、|
+| 缩放/颜色转换、FP32 NCHW|    | 内存常驻 BF16 engine    |    | opt_nms、紧凑结果 D2H   |
 +-------------------------+    +-------------------------+    +------------+------------+
                                                                           |
                                                                           v
@@ -588,8 +605,9 @@ YOLOv8/
 │   ├── preprocess/                 # RPP 输入前处理及 kernel
 │   ├── inference/                  # 模型无关 OpenRT 封装
 │   └── postprocess/                # YOLOv8 解码、压缩和 opt_nms
-├── third_party/rpp_nms_opt/        # 工程内置优化 NMS 实现
-├── 3rd_party/argparse/             # 命令行解析依赖
+├── third_party/
+│   ├── argparse/                   # 命令行解析依赖
+│   └── rpp_nms_opt/                # 工程内置优化 NMS 实现
 ├── tools/validation/               # 模型契约和数值验证工具
 ├── assets/                         # RGB 示例图片和 I420 示例帧
 ├── weights/                        # 可选本地模型，Git 默认忽略
@@ -678,21 +696,23 @@ scripts/benchmark.sh --model /path/to/model.onnx --demo yuv --loop 20
 
 ## 直接执行二进制
 
-推荐首次使用标准脚本，因为脚本会解析路径并处理 `rpp_server` 启动流程。构建后，也可以从仓库根目录传入显式路径直接执行 demo 二进制：
+推荐首次使用标准脚本，因为脚本会解析路径、处理 `rpp_server` 启动流程，并将 SDK 生成的临时文件限制在构建目录。需要直接执行二进制时，请以构建目录作为工作目录：
 
 ```shell
-build/bin/yolov8_rgb_image_demo \
+cd build
+
+bin/yolov8_rgb_image_demo \
   -m /path/to/yolov8_model.onnx \
-  -i build/assets/test.jpg \
-  -o build/output/output_rgb.jpg \
+  -i assets/test.jpg \
+  -o output/output_rgb.jpg \
   -l 1
 
-build/bin/yolov8_yuv_frame_demo \
+bin/yolov8_yuv_frame_demo \
   -m /path/to/yolov8_model.onnx \
-  -i build/assets/test_0.yuv \
+  -i assets/test_0.yuv \
   --yuv-width 1280 \
   --yuv-height 720 \
-  -o build/output/output_yuv.jpg \
+  -o output/output_yuv.jpg \
   -l 1
 ```
 
@@ -700,7 +720,7 @@ build/bin/yolov8_yuv_frame_demo \
 
 ### 内存常驻 OpenRT Engine
 
-应用在进程启动时直接从完整原生 ONNX 图构建一个 BF16 OpenRT engine。该 engine 常驻于 `YoloV8Pipeline` 实例中，并被该实例处理的所有帧持续复用。运行不需要也不会生成持久化 engine 文件。
+应用在进程启动时解析完整原生 ONNX 图，并在内存中构建 BF16 执行计划。经规划的 frontier 与 planar 输出满足 SRAM 和数值门槛时使用单 engine；较宽的 profile 使用两个 device engine；后续 backbone 峰值仍超过规划门槛时使用三个。完整的活跃 DAG frontier 保留在 device DDR，每个 frontier tensor 通过有界 BF16 binding 暴露。初始化后的 engine 集合常驻于 `YoloV8Pipeline` 实例，并被该实例处理的所有帧持续复用。应用不会改写客户 ONNX，也不需要或生成持久化 engine 文件。
 
 报告的单帧延迟不包含 engine 构建时间。生产集成应初始化一个长生命周期 pipeline 并持续向其提交帧，避免为每一帧重新创建 pipeline。
 
@@ -728,15 +748,16 @@ build/bin/yolov8_yuv_frame_demo \
                                 v
               +-----------------------------------+
               | rpp/preprocess/RppYoloPreprocessor|
-              | H2D -> letterbox -> 颜色转换      |
-              | -> 归一化 -> FP32 NCHW tensor    |
+              | 一次 H2D 到 DDR -> DDR 到 SRAM   |
+              | -> padding 区域清零 + 缩放/转换  |
+              | -> 归一化 -> FP32 NCHW binding   |
               +-----------------+-----------------+
                                 |
                                 v
               +-----------------------------------+
               | rpp/inference/RppInferEngine      |
-              | 从 ONNX 构建内存常驻 BF16 engine |
-              | 并执行推理                        |
+              | 构建 SRAM 规划的 BF16 执行路径   |
+              | 一、二或三个 device engine       |
               +-----------------+-----------------+
                                 |
                                 v
@@ -758,7 +779,7 @@ build/bin/yolov8_yuv_frame_demo \
 每个测量帧遵循固定的 Host/Device 传输路径：
 
 ```text
-Host 输入 -- 一次 H2D --> RPP 前处理 -> OpenRT 推理 -> RPP 后处理/opt_nms -- 一次紧凑 D2H --> Host 检测结果
+Host 输入 -- 一次 H2D --> device DDR -> SRAM 内 RPP 前处理 -> OpenRT SRAM 规划推理 -> RPP 后处理/opt_nms -- 一次紧凑 D2H --> Host 检测结果
 ```
 
 ## 关键源码
@@ -821,35 +842,43 @@ Host 输入 -- 一次 H2D --> RPP 前处理 -> OpenRT 推理 -> RPP 后处理/op
 
 ### SDK 1.6.12.1 在 1.6.12 分支的验证
 
-应用已完成静态、简化 COCO80 YOLOv8n/s/m/l/x 检测模型在 640×640、1280×1024 和 1920×1088 下的资格验证。大分辨率规格会在最终集成检测输出前导出三路 regression 和三路 class 平面。RPP 在一块有边界的 SRAM workspace 中保留全部三路 class plane，完成类别置信度筛选和稳定索引扫描，仅对命中行执行 DFL 解码，并用一次融合行 kernel 和一次记录 kernel 完成三尺度打包，再进入工程内置 `opt_nms`。前后处理的规划 SRAM workspace 均不超过 22 MiB，每帧仅执行一次输入 H2D 和一次紧凑结果 D2H，且不会改写客户 ONNX 文件。
+发布矩阵覆盖 640×640、1280×1024、1920×1088 和 2560×1440 下的静态、简化 COCO80 YOLOv8n/s/m/l/x 检测模型。大分辨率规格会在最终集成检测输出前导出三路 regression 和三路 class 平面。基于 tensor shape 的规划器自动选择一、二或三个内存 engine，并在 device DDR 中保留完整活跃 DAG frontier。2560×1440 的 YOLOv8x 使用三个 engine，其他已验证规格使用能够通过的最小方案；中间 tensor 不返回 Host。前处理只清零实际 letterbox padding 区域。RPP 在有界 SRAM workspace 中保留三路 class plane，完成类别置信度筛选和稳定索引扫描，仅对命中行执行 DFL 解码，再进入工程内置 `opt_nms`。前后处理规划 workspace 均不超过 22 MiB，每帧仅执行一次输入 H2D 和一次紧凑结果 D2H，且不会改写客户 ONNX 文件。
 
 | 模型系列 | 输入 tensor | ONNX 输出 | RGB 验证 | I420 验证 | 状态 |
 |---|---|---|---|---|---|
 | YOLOv8n/s/m/l/x | `[1,3,640,640]` | `[1,84,8400]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果检查 | PASS |
 | YOLOv8n/s/m/l/x | `[1,3,1024,1280]` | `[1,84,26880]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果检查 | PASS |
 | YOLOv8n/s/m/l/x | `[1,3,1088,1920]` | `[1,84,42840]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果检查 | PASS |
+| YOLOv8n/s/m/l/x | `[1,3,1440,2560]` | `[1,84,75600]` | 20 帧正式测量、非空检测、成功输出检测图 | 功能结果和 FP32 参考检查 | PASS |
 
-15 个模型规格均完成 RGB 和 I420 推理，共 30/30 个 workload 组合成功运行。所有组合都产生非空检测和绘制结果，未发生 SRAM 或 Queue 错误；30 个检测 JSON 均与提交 `15aea8e` 的已接受 selected-only DFL 基线逐字节一致，冻结的 1920×1088 YOLOv8n RGB/I420 结果也继续与提交 `8f93c25` 逐字节一致。与 FP32 ONNX Runtime 对比时，少数低置信度目标在 `0.25` 阈值附近存在差异；保留的原始输出诊断表明差异产生于 BF16 推理阶段，早于 DFL 解码和 NMS。本版本接受上述单图检查作为功能交付门槛；如需声明统计意义上的精度等价，仍须完成数据集级 mAP 验证。
+20 个模型规格均完成 RGB 和 I420 推理，共 40/40 个 workload 组合成功运行，未发生 SRAM 或 Queue 错误。每个 RGB 规格都完成一次 warmup 和 20 帧正式测量，并产生非空检测和绘制结果。所提供 I420 帧在所有规格下也成功输出绘制结果；2560×1440 YOLOv8m 在应用和 FP32 参考中均为零检测。前 30 个 RGB/I420 检测 JSON 均与提交 `15aea8e` 的已接受 selected-only DFL 基线逐字节一致，冻结的 1920×1088 YOLOv8n RGB/I420 结果也继续与提交 `8f93c25` 逐字节一致。
+
+与 FP32 ONNX Runtime 对比时，少数低置信度目标在 `0.25` 阈值附近存在差异；保留的原始输出诊断表明差异产生于 BF16 推理阶段，早于 DFL 解码和 NMS。2560×1440 YOLOv8x RGB 在 `score >= 0.30` 时与 FP32 的 13 个检测全部匹配，最小 IoU 为 0.9715；在 0.25 运行阈值下，BF16 多出一个阈值边界检测。I420 结果在 `score >= 0.35` 时与 FP32 匹配；FP32 独有的第二个检测置信度为 0.3179。本版本接受上述单图检查作为功能交付门槛；如需声明统计意义上的精度等价，仍须完成数据集级 mAP 验证。
 
 #### SDK 1.6.12.1 RGB 性能
 
 | 模型 | 前处理 | 模型 | 后处理 | 端到端 | 端到端 FPS | OpenRT 模型 FPS | 加速计算 FPS |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| YOLOv8n 640×640 | 1.175 ms | 3.359 ms | 7.201 ms | 14.980 ms | 66.756 | 297.685 | 85.215 |
-| YOLOv8s 640×640 | 1.163 ms | 5.240 ms | 7.458 ms | 17.101 ms | 58.476 | 190.827 | 72.140 |
-| YOLOv8m 640×640 | 1.162 ms | 14.057 ms | 8.884 ms | 27.398 ms | 36.498 | 71.139 | 41.489 |
-| YOLOv8l 640×640 | 1.213 ms | 24.063 ms | 8.420 ms | 37.320 ms | 26.796 | 41.558 | 29.677 |
-| YOLOv8x 640×640 | 1.161 ms | 39.702 ms | 8.230 ms | 52.783 ms | 18.945 | 25.187 | 20.369 |
-| YOLOv8n 1280×1024 | 3.199 ms | 9.401 ms | 12.357 ms | 28.511 ms | 35.075 | 106.377 | 40.071 |
-| YOLOv8s 1280×1024 | 3.125 ms | 21.874 ms | 11.058 ms | 39.095 ms | 25.579 | 45.717 | 27.734 |
-| YOLOv8m 1280×1024 | 3.136 ms | 48.909 ms | 11.311 ms | 66.446 ms | 15.050 | 20.446 | 15.784 |
-| YOLOv8l 1280×1024 | 3.138 ms | 80.982 ms | 12.894 ms | 100.548 ms | 9.945 | 12.348 | 10.308 |
-| YOLOv8x 1280×1024 | 3.180 ms | 133.604 ms | 13.387 ms | 153.792 ms | 6.502 | 7.485 | 6.659 |
-| YOLOv8n 1920×1088 | 4.712 ms | 18.223 ms | 14.260 ms | 40.818 ms | 24.499 | 54.877 | 26.886 |
-| YOLOv8s 1920×1088 | 4.643 ms | 32.766 ms | 13.301 ms | 54.564 ms | 18.327 | 30.520 | 19.720 |
-| YOLOv8m 1920×1088 | 4.683 ms | 80.013 ms | 14.663 ms | 103.159 ms | 9.694 | 12.498 | 10.065 |
-| YOLOv8l 1920×1088 | 4.706 ms | 136.815 ms | 14.689 ms | 160.027 ms | 6.249 | 7.309 | 6.402 |
-| YOLOv8x 1920×1088 | 4.691 ms | 224.797 ms | 14.677 ms | 247.865 ms | 4.034 | 4.448 | 4.096 |
+| YOLOv8n 640×640 | 1.077 ms | 3.307 ms | 6.139 ms | 13.248 ms | 75.485 | 302.384 | 95.030 |
+| YOLOv8s 640×640 | 1.078 ms | 5.178 ms | 6.188 ms | 15.201 ms | 65.783 | 193.128 | 80.360 |
+| YOLOv8m 640×640 | 1.075 ms | 13.775 ms | 6.388 ms | 23.998 ms | 41.671 | 72.597 | 47.085 |
+| YOLOv8l 640×640 | 1.074 ms | 23.668 ms | 6.476 ms | 34.034 ms | 29.383 | 42.251 | 32.033 |
+| YOLOv8x 640×640 | 1.072 ms | 39.357 ms | 6.426 ms | 49.677 ms | 20.130 | 25.408 | 21.342 |
+| YOLOv8n 1280×1024 | 2.738 ms | 9.593 ms | 10.581 ms | 25.748 ms | 38.838 | 104.245 | 43.645 |
+| YOLOv8s 1280×1024 | 2.742 ms | 19.268 ms | 10.675 ms | 35.558 ms | 28.123 | 51.900 | 30.595 |
+| YOLOv8m 1280×1024 | 2.750 ms | 48.947 ms | 10.679 ms | 65.288 ms | 15.317 | 20.430 | 16.032 |
+| YOLOv8l 1280×1024 | 2.754 ms | 80.671 ms | 10.792 ms | 97.126 ms | 10.296 | 12.396 | 10.614 |
+| YOLOv8x 1280×1024 | 2.740 ms | 133.396 ms | 10.862 ms | 149.866 ms | 6.673 | 7.496 | 6.803 |
+| YOLOv8n 1920×1088 | 4.345 ms | 16.449 ms | 11.382 ms | 35.088 ms | 28.500 | 60.793 | 31.079 |
+| YOLOv8s 1920×1088 | 4.344 ms | 30.709 ms | 11.542 ms | 49.460 ms | 20.218 | 32.563 | 21.462 |
+| YOLOv8m 1920×1088 | 4.349 ms | 79.761 ms | 11.406 ms | 98.464 ms | 10.156 | 12.537 | 10.469 |
+| YOLOv8l 1920×1088 | 4.343 ms | 136.581 ms | 11.520 ms | 155.386 ms | 6.436 | 7.322 | 6.560 |
+| YOLOv8x 1920×1088 | 4.356 ms | 224.583 ms | 11.643 ms | 243.501 ms | 4.107 | 4.453 | 4.157 |
+| YOLOv8n 2560×1440 | 6.714 ms | 33.300 ms | 12.732 ms | 55.653 ms | 17.968 | 30.030 | 18.959 |
+| YOLOv8s 2560×1440 | 6.692 ms | 61.715 ms | 12.664 ms | 84.045 ms | 11.898 | 16.204 | 12.335 |
+| YOLOv8m 2560×1440 | 6.729 ms | 154.089 ms | 12.779 ms | 176.574 ms | 5.663 | 6.490 | 5.760 |
+| YOLOv8l 2560×1440 | 6.831 ms | 253.564 ms | 14.747 ms | 278.893 ms | 3.586 | 3.944 | 3.634 |
+| YOLOv8x 2560×1440 | 6.756 ms | 412.178 ms | 15.610 ms | 438.413 ms | 2.281 | 2.426 | 2.301 |
 
 每项结果均为完整 pipeline warmup 1 次后正式测量 20 帧 RGB 的平均值，不包含 engine 构建和可视化。H2D、前处理、模型、后处理和 D2H 阶段均使用执行流上的 RPP timing event 统计。端到端时间使用 Host 单调时钟，包含唯一的一次 H2D、全部 RPP/OpenRT 处理、唯一的一次紧凑 D2H、host 结果解析和 runtime 提交开销。`OpenRT 模型 FPS` 仅根据模型执行时间计算；`加速计算 FPS` 包含 RPP 前处理、模型执行和 RPP 后处理，不包含 Host/Device 边界传输及 host 工作。
 
@@ -863,7 +892,7 @@ YOLOv8 **目标检测**模型必须按以下契约导出：
 
 | 配置项 | 必需值 |
 |---|---|
-| 输入 | FP32 NCHW `[1,3,H,W]`；已验证 640×640、1280×1024 和 1920×1088 |
+| 输入 | FP32 NCHW `[1,3,H,W]`；640×640、1280×1024、1920×1088 和 2560×1440 已完成发布资格验证 |
 | 输出 | FP32 `[1,4+类别数,N]` 或 `[1,N,4+类别数]` |
 | Batch size | `1` |
 | 输入维度 | 静态 |
@@ -928,6 +957,7 @@ PY
 | 640×640 | `imgsz=640` | `[1,3,640,640]` | `[1,84,8400]` |
 | 1280×1024 | `imgsz=1024,1280` | `[1,3,1024,1280]` | `[1,84,26880]` |
 | 1920×1088 | `imgsz=1088,1920` | `[1,3,1088,1920]` | `[1,84,42840]` |
+| 2560×1440 | `imgsz=1440,2560` | `[1,3,1440,2560]` | `[1,84,75600]` |
 
 自定义类别检测 head 使用 `[1,4+类别数,N]`，但需要单独完成发布验证。COCO 类别名称会自动显示。
 

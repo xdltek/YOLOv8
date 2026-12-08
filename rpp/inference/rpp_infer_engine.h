@@ -99,11 +99,16 @@ private:
     std::shared_ptr<infer1::IEngine> backbone_engine_ptr_ {nullptr};
     std::shared_ptr<samplesCommon::RppBufferManager> backbone_buffer_ptr_ {nullptr};
     std::unique_ptr<infer1::IExecutionContext> backbone_context_ptr_ {nullptr};
+    std::shared_ptr<infer1::IEngine> middle_engine_ptr_ {nullptr};
+    std::shared_ptr<samplesCommon::RppBufferManager> middle_buffer_ptr_ {nullptr};
+    std::unique_ptr<infer1::IExecutionContext> middle_context_ptr_ {nullptr};
     std::vector<std::string> stage_boundary_names_;
     std::vector<void*> stage_boundary_buffers_;
     std::vector<std::size_t> stage_boundary_offsets_;
     std::vector<std::size_t> stage_boundary_bytes_;
-    std::string stage_combined_name_;
+    std::vector<bool> stage_boundary_from_middle_;
+    std::vector<std::string> stage_input_names_;
+    std::vector<std::size_t> stage_input_offsets_;
     void* stage_combined_buffer_ = nullptr;
     std::size_t stage_combined_bytes_ = 0U;
     bool stage_direct_boundary_binding_ = false;

@@ -27,7 +27,7 @@ This module contains shared helpers used by the demo, inference wrapper, and RPP
 - `sampleCommon.h`
   Shared sample utilities.
 - `utils.hpp`
-  CLI argument normalization, path expansion, and small numeric helpers.
+  CLI argument normalization and path expansion helpers.
 
 ## Reuse Notes
 
@@ -64,7 +64,7 @@ Keep utilities model-agnostic. Model-specific labels, preprocessing rules, and p
 - `sampleCommon.h`
   共享 sample 工具。
 - `utils.hpp`
-  CLI 参数归一化、路径展开和小型数值辅助。
+  CLI 参数归一化和路径展开辅助。
 
 ## 复用说明
 

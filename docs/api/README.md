@@ -28,7 +28,7 @@ Click a module path below to jump to its guide:
 - `RppYoloPreprocessor`
   RPP preprocessing module for letterbox resize, format conversion, and normalization.
 - `YoloV8Postprocessor`
-  YOLOv8 output layout validation and fused RPP transpose/slice/NMS execution.
+  YOLOv8 output validation, score filtering, selected-row DFL decode, compaction, and project-local `opt_nms` execution on RPP.
 
 Use the module README files for migration notes, input/output contracts, and API boundaries.
 
@@ -64,6 +64,6 @@ Use the module README files for migration notes, input/output contracts, and API
 - `RppYoloPreprocessor`
   用于 letterbox resize、格式转换和归一化的 RPP 前处理模块。
 - `YoloV8Postprocessor`
-  用于 YOLOv8 输出 layout 校验以及融合 RPP 转置、切分和 NMS 执行的后处理模块。
+  用于 YOLOv8 输出校验，以及在 RPP 上执行分数筛选、命中行 DFL 解码、压缩和工程内置 `opt_nms` 的后处理模块。
 
 迁移说明、输入输出约束和 API 边界请查看各模块 README。
