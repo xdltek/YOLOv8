@@ -30,6 +30,9 @@ struct LetterboxInfo
     int resized_width = 0;
     int resized_height = 0;
     float scale = 1.0f;
+    // Zero retains the legacy uniform scale for callers constructing metadata manually.
+    float scale_x = 0.0f;
+    float scale_y = 0.0f;
     float pad_x = 0.0f;
     float pad_y = 0.0f;
 };
@@ -37,6 +40,8 @@ struct LetterboxInfo
 /**
  * @brief Runtime parameters for a standard Ultralytics YOLOv8 detection model.
  */
+inline constexpr int kYoloMaxDetections = 128;
+
 struct YoloV8Config
 {
     int input_width = 640;
@@ -47,6 +52,7 @@ struct YoloV8Config
     int class_count = 80;
     infer1::Dims output_dimensions{};
     size_t output_elements = 0;
+    int nms_topk_limit = 512; // Candidates before suppression; independent of the 128-record output cap.
 };
 
 #endif // XDLTEK_SAMPLES_YOLOV8_DETECTION_TYPES_H

@@ -41,6 +41,7 @@ namespace sample
     class LogStreamConsumerBuffer : public std::stringbuf
     {
     public:
+        /// Initialize the logging sink, severity filter and buffered message state.
         LogStreamConsumerBuffer(std::ostream& stream, const std::string& prefix, bool shouldLog)
                 : mOutput(stream)
                 , mPrefix(prefix)
@@ -48,11 +49,13 @@ namespace sample
         {
         }
 
+        /// Initialize the logging sink, severity filter and buffered message state.
         LogStreamConsumerBuffer(LogStreamConsumerBuffer&& other)
                 : mOutput(other.mOutput)
         {
         }
 
+        /// Release the resources owned by this LogStreamConsumerBuffer object.
         ~LogStreamConsumerBuffer()
         {
             // std::streambuf::pbase() gives a pointer to the beginning of the buffered part of the output sequence
@@ -114,6 +117,7 @@ namespace sample
             }
         }
 
+        /// Enable or disable forwarding buffered log messages.
         void setShouldLog(bool shouldLog)
         {
             mShouldLog = shouldLog;
@@ -132,6 +136,7 @@ namespace sample
     class LogStreamConsumerBase
     {
     public:
+        /// Initialize the logging sink, severity filter and buffered message state.
         LogStreamConsumerBase(std::ostream& stream, const std::string& prefix, bool shouldLog)
                 : mBuffer(stream, prefix, shouldLog)
         {
@@ -163,6 +168,7 @@ namespace sample
         {
         }
 
+        /// Initialize the logging sink, severity filter and buffered message state.
         LogStreamConsumer(LogStreamConsumer&& other)
                 : LogStreamConsumerBase(severityOstream(other.mSeverity), severityPrefix(other.mSeverity), other.mShouldLog)
                 , std::ostream(&mBuffer) // links the stream buffer with the stream
@@ -171,6 +177,7 @@ namespace sample
         {
         }
 
+        /// Set the minimum severity accepted by this logging sink.
         void setReportableSeverity(Severity reportableSeverity)
         {
             mShouldLog = mSeverity <= reportableSeverity;
@@ -178,11 +185,13 @@ namespace sample
         }
 
     private:
+        /// Select the output stream for the message severity.
         static std::ostream& severityOstream(Severity severity)
         {
             return severity >= Severity::kINFO ? std::cout : std::cerr;
         }
 
+        /// Return the textual prefix associated with the message severity.
         static std::string severityPrefix(Severity severity)
         {
             // return "";
@@ -228,6 +237,7 @@ namespace sample
     class Logger : public infer1::ILogger
     {
     public:
+        /// Initialize the logging sink, severity filter and buffered message state.
         Logger(Severity severity = Severity::kVERBOSE)
                 : mReportableSeverity(severity)
         {
@@ -271,11 +281,13 @@ namespace sample
             LogStreamConsumer(mReportableSeverity, severity) << "[OpenRT] " << std::string(msg) << std::endl;
         }
 
+        /// Reset the accumulated runtime error counter.
         void clearRuntimeErrorCount()
         {
             mRuntimeErrorCount.store(0, std::memory_order_relaxed);
         }
 
+        /// Return the accumulated runtime error count.
         std::size_t getRuntimeErrorCount() const
         {
             return mRuntimeErrorCount.load(std::memory_order_relaxed);
@@ -301,11 +313,13 @@ namespace sample
         class TestAtom
         {
         public:
+            /// Initialize the named sample-test result record.
             TestAtom(TestAtom&&) = default;
 
         private:
             friend class Logger;
 
+            /// Initialize the named sample-test result record.
             TestAtom(bool started, const std::string& name, const std::string& cmdline)
                     : mStarted(started)
                     , mName(name)
@@ -376,29 +390,34 @@ namespace sample
             reportTestResult(testAtom, result);
         }
 
+        /// Record a passing result for the named SDK sample test.
         static int reportPass(const TestAtom& testAtom)
         {
             reportTestEnd(testAtom, TestResult::kPASSED);
             return EXIT_SUCCESS;
         }
 
+        /// Record a failing result for the named SDK sample test.
         static int reportFail(const TestAtom& testAtom)
         {
             reportTestEnd(testAtom, TestResult::kFAILED);
             return EXIT_FAILURE;
         }
 
+        /// Record a waived result for the named SDK sample test.
         static int reportWaive(const TestAtom& testAtom)
         {
             reportTestEnd(testAtom, TestResult::kWAIVED);
             return EXIT_SUCCESS;
         }
 
+        /// Record a test result in the sample logger.
         static int reportTest(const TestAtom& testAtom, bool pass)
         {
             return pass ? reportPass(testAtom) : reportFail(testAtom);
         }
 
+        /// Return the current minimum logging severity.
         Severity getReportableSeverity() const
         {
             return mReportableSeverity;
@@ -489,6 +508,7 @@ namespace sample
             return LogStreamConsumer(logger.getReportableSeverity(), Severity::kVERBOSE);
         }
 
+        /// Create a stream consumer for verbose log output.
         inline LogStreamConsumer LOG_VERBOSE() {
             return LOG_VERBOSE(gLogger);
         }
@@ -505,6 +525,7 @@ namespace sample
             return LogStreamConsumer(logger.getReportableSeverity(), Severity::kINFO);
         }
 
+        /// Create a stream consumer for informational log output.
         inline LogStreamConsumer LOG_INFO() {
             return LOG_INFO(gLogger);
         }
@@ -521,6 +542,7 @@ namespace sample
             return LogStreamConsumer(logger.getReportableSeverity(), Severity::kWARNING);
         }
 
+        /// Create a stream consumer for warning log output.
         inline LogStreamConsumer LOG_WARN() {
             return LOG_WARN(gLogger);
         }
@@ -537,6 +559,7 @@ namespace sample
             return LogStreamConsumer(logger.getReportableSeverity(), Severity::kERROR);
         }
 
+        /// Create a stream consumer for error log output.
         inline LogStreamConsumer LOG_ERROR() {
             return LOG_ERROR(gLogger);
         }
@@ -554,6 +577,7 @@ namespace sample
             return LogStreamConsumer(logger.getReportableSeverity(), Severity::kINTERNAL_ERROR);
         }
 
+        /// Create a stream consumer for fatal log output.
         inline LogStreamConsumer LOG_FATAL() {
             return LOG_FATAL(gLogger);
         }

@@ -1,16 +1,32 @@
+/**
+ * @file rpp_yolo_preprocessor.cpp
+ * @brief Reusable RPP YOLO preprocessing implementation.
+ */
 #include "rpp_yolo_preprocessor.h"
 
 #include "rpp_preprocess_kernels.cuh"
 #include "perf_trace_session.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 
 namespace
 {
-constexpr size_t kSafeSramBudgetBytes = 22U * 1024U * 1024U;
+using ProfileClock = std::chrono::high_resolution_clock;
+
+/**
+ * @brief Check whether a preprocessing format is part of the YUV family.
+ * @param format Source input layout.
+ */
+bool is_yuv_format(PreprocessInputFormat format)
+{
+    return format == PreprocessInputFormat::YUV_I420 ||
+           format == PreprocessInputFormat::NV12 ||
+           format == PreprocessInputFormat::NV21;
+}
 
 /**
  * @brief Check whether the RPP YOLO preprocessing path has an implementation for the format.
@@ -23,6 +39,7 @@ bool is_supported_format(PreprocessInputFormat format)
            format == PreprocessInputFormat::BGR_HWC ||
            format == PreprocessInputFormat::RGB_CHW;
 }
+
 /**
  * @brief Print a runtime API error and convert the status into a boolean.
  * @param status Return value from an RPP runtime call.
@@ -35,6 +52,15 @@ bool check_rt(rtError_t status, const char* what)
     }
     std::cerr << what << " failed, rtError=" << static_cast<int>(status) << std::endl;
     return false;
+}
+
+/**
+ * @brief Measure elapsed milliseconds from a saved timestamp to now.
+ * @param start Timestamp captured before a measured stage.
+ */
+double elapsed_ms(ProfileClock::time_point start)
+{
+    return std::chrono::duration<double, std::milli>(ProfileClock::now() - start).count();
 }
 
 /**
@@ -55,15 +81,6 @@ void reset_profile(RppPreprocessProfile* profile)
  */
 RppYoloPreprocessor::~RppYoloPreprocessor()
 {
-    if (run_stream_ != nullptr) rtStreamSynchronize(run_stream_);
-    if (h2d_start_event_ != nullptr) rtEventDestroy(h2d_start_event_);
-    if (h2d_end_event_ != nullptr) rtEventDestroy(h2d_end_event_);
-    if (preprocess_start_event_ != nullptr) rtEventDestroy(preprocess_start_event_);
-    if (preprocess_end_event_ != nullptr) rtEventDestroy(preprocess_end_event_);
-    if (run_stream_ != nullptr) {
-        rtStreamDestroy(run_stream_);
-        run_stream_ = nullptr;
-    }
     // Release persistent DDR and pinned host staging buffers owned by this preprocessor.
     if (host_input_device_ != nullptr) {
         rtFree(host_input_device_);
@@ -81,11 +98,16 @@ RppYoloPreprocessor::~RppYoloPreprocessor()
  */
 void RppYoloPreprocessor::releaseSramBuffers()
 {
-    // These buffers persist across frames and are released only when this preprocessor is replaced.
+    // SRAM is temporary workspace; release it after preprocessing so postprocess can allocate its own workspace.
     if (input_sram_ != nullptr) {
         rtFreeSram(input_sram_);
         input_sram_ = nullptr;
         input_sram_capacity_ = 0;
+    }
+    if (rgb_chw_sram_ != nullptr) {
+        rtFreeSram(rgb_chw_sram_);
+        rgb_chw_sram_ = nullptr;
+        rgb_chw_sram_capacity_ = 0;
     }
     if (model_input_sram_ != nullptr) {
         rtFreeSram(model_input_sram_);
@@ -109,25 +131,11 @@ bool RppYoloPreprocessor::init(int max_input_width, int max_input_height, int mo
     max_input_height_ = max_input_height;
     model_width_ = model_width;
     model_height_ = model_height;
-    if (run_stream_ == nullptr && !check_rt(rtStreamCreate(&run_stream_), "rtStreamCreate preprocess")) {
-        return false;
-    }
-    if (h2d_start_event_ == nullptr &&
-        (!check_rt(rtEventCreateWithFlags(&h2d_start_event_, rtEventEnableTiming),
-                   "rtEventCreateWithFlags preprocess H2D start") ||
-         !check_rt(rtEventCreateWithFlags(&h2d_end_event_, rtEventEnableTiming),
-                   "rtEventCreateWithFlags preprocess H2D end") ||
-         !check_rt(rtEventCreateWithFlags(&preprocess_start_event_, rtEventEnableTiming),
-                   "rtEventCreateWithFlags preprocess start") ||
-         !check_rt(rtEventCreateWithFlags(&preprocess_end_event_, rtEventEnableTiming),
-                   "rtEventCreateWithFlags preprocess end"))) {
-        return false;
-    }
     return true;
 }
 
 /**
- * @brief Execute one source frame through the sole per-frame H2D, then RPP resize/normalize.
+ * @brief Execute one source frame through H2D staging, RPP resize/normalize, and model-input copy.
  */
 bool RppYoloPreprocessor::run(const PreprocessInput& input,
                               void* model_input_device,
@@ -142,184 +150,197 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
         return false;
     }
 
-    // Use one persistent stream by default. The pipeline can still provide a composed stream.
-    rtStream_t run_stream = stream != nullptr ? stream : run_stream_;
+    // Reuse an external stream when the pipeline wants to compose stages; otherwise own the stream locally.
+    rtStream_t run_stream = stream;
+    bool owns_stream = false;
     if (run_stream == nullptr) {
-        std::cerr << "RPP preprocessing stream has not been initialized." << std::endl;
-        return false;
+        if (!check_rt(rtStreamCreate(&run_stream), "rtStreamCreate")) {
+            return false;
+        }
+        owns_stream = true;
     }
 
-    // Stage host input once in reusable device DDR. All remaining copies are device-internal.
+    // Stage source data in device DDR first; device inputs can pass through without another H2D copy.
     void* device_input = nullptr;
+    auto stage_start = ProfileClock::now();
     if (!copyHostInputToDevice(input, run_stream, &device_input)) {
+        if (owns_stream) {
+            rtStreamDestroy(run_stream);
+        }
         return false;
     }
     if (profile != nullptr) {
+        profile->host_to_device_ms = input.memory_type == PreprocessMemoryType::Host ? elapsed_ms(stage_start) : 0.0;
         profile->host_to_device_bytes = input.memory_type == PreprocessMemoryType::Host ?
                                         rpp_preprocess_input_bytes(input.format, input.width, input.height) :
                                         0U;
     }
+    auto preprocess_start = ProfileClock::now();
 
-    // Allocate SRAM workspace once and reuse it across independent preprocessing calls.
+    const size_t rgb_workspace=rpp_preprocess_input_bytes(input.format,input.width,input.height)+
+                               size_t(model_width_)*model_height_*3*sizeof(float);
+    if(input.format!=PreprocessInputFormat::YUV_I420 && rgb_workspace>(size_t(20)<<20)) {
+        letterbox=make_letterbox_info(input.width,input.height,model_width_,model_height_);
+        const bool ok=runRgbTiled(input,device_input,model_input_device,letterbox,run_stream);
+        if(profile)profile->resize_normalize_ms=profile->total_ms=elapsed_ms(preprocess_start);
+        if(owns_stream)check_rt(rtStreamDestroy(run_stream),"rtStreamDestroy RGB tiled");
+        return ok;
+    }
+
+    // Move input DDR into SRAM because the RPP kernels operate on temporary SRAM workspace.
     size_t input_bytes = rpp_preprocess_input_bytes(input.format, input.width, input.height);
-    const size_t model_plane_bytes = static_cast<size_t>(model_width_) *
-                                     static_cast<size_t>(model_height_) *
-                                     sizeof(float);
-    const size_t model_input_bytes = model_plane_bytes * 3U;
-    const bool partition_by_channel =
-        input_bytes + model_input_bytes > kSafeSramBudgetBytes;
-    const size_t output_workspace_bytes = partition_by_channel
-        ? model_plane_bytes : model_input_bytes;
-    if (input_bytes + output_workspace_bytes > kSafeSramBudgetBytes) {
-        std::cerr << "Preprocessing cannot fit the source and one output plane in the "
-                     "22 MiB SRAM safety budget."
-                  << std::endl;
+    if (!ensureSramBuffer(&input_sram_, &input_sram_capacity_, input_bytes)) {
+        if (owns_stream) {
+            rtStreamDestroy(run_stream);
+        }
         return false;
     }
-    if (!ensureSramBuffer(&input_sram_, &input_sram_capacity_, input_bytes)) {
+    if (!check_rt(rtMemcpy(input_sram_, device_input, input_bytes, rtMemcpyDeviceToSram), "rtMemcpy input DDR to SRAM")) {
+        if (owns_stream) {
+            rtStreamDestroy(run_stream);
+        }
         return false;
     }
 
     // Save letterbox metadata so postprocessing can map boxes back to the original source size.
     letterbox = make_letterbox_info(input.width, input.height, model_width_, model_height_);
 
-    // Report the actual geometry once per source/resize shape. This makes it explicit whether
-    // a benchmark is measuring a production-style downscale, an identity resize, or an upscale.
-    if (last_source_width_ != input.width || last_source_height_ != input.height ||
-        last_resized_width_ != letterbox.resized_width ||
-        last_resized_height_ != letterbox.resized_height) {
-        const bool identity = input.width == letterbox.resized_width &&
-                              input.height == letterbox.resized_height;
-        const bool downscale = letterbox.resized_width <= input.width &&
-                               letterbox.resized_height <= input.height;
-        const int pad_left = static_cast<int>(letterbox.pad_x);
-        const int pad_top = static_cast<int>(letterbox.pad_y);
-        const int pad_right = model_width_ - letterbox.resized_width - pad_left;
-        const int pad_bottom = model_height_ - letterbox.resized_height - pad_top;
-        std::cout << "[PREPROC ] Letterbox: "
-                  << (identity ? "identity" : (downscale ? "downscale" : "upscale"))
-                  << ", source=" << input.width << 'x' << input.height
-                  << ", content=" << letterbox.resized_width << 'x'
-                  << letterbox.resized_height
-                  << ", model=" << model_width_ << 'x' << model_height_
-                  << ", padding=(left=" << pad_left << ", top=" << pad_top
-                  << ", right=" << pad_right << ", bottom=" << pad_bottom << ')'
-                  << std::endl;
-        last_source_width_ = input.width;
-        last_source_height_ = input.height;
-        last_resized_width_ = letterbox.resized_width;
-        last_resized_height_ = letterbox.resized_height;
-    }
-
-    if (!ensureSramBuffer(&model_input_sram_, &model_input_sram_capacity_,
-                          output_workspace_bytes)) {
+    size_t model_input_bytes = static_cast<size_t>(model_width_) *
+                               static_cast<size_t>(model_height_) *
+                               3U *
+                               sizeof(float);
+    if (!ensureSramBuffer(&model_input_sram_, &model_input_sram_capacity_, model_input_bytes)) {
+        if (owns_stream) {
+            rtStreamDestroy(run_stream);
+        }
         return false;
-    }
-    const int current_partition_mode = partition_by_channel ? 1 : 0;
-    if (last_partition_mode_ != current_partition_mode) {
-        std::cout << "[PREPROC ] SRAM plan: "
-                  << (partition_by_channel ? "channel-partitioned" : "full-tensor")
-                  << ", source=" << input_bytes
-                  << " bytes, output workspace=" << output_workspace_bytes
-                  << " bytes" << std::endl;
-        last_partition_mode_ = current_partition_mode;
     }
     if (profile != nullptr) {
         profile->model_input_clear_ms = 0.0;
     }
 
-    // Queue the complete preprocessing stage directly on one stream. This remains a plain
-    // preprocess -> OpenRT inference -> postprocess pipeline and does not use graph capture.
-    if (!check_rt(rtEventRecord(preprocess_start_event_, run_stream),
-                  "rtEventRecord preprocess start")) {
-        return false;
+    // Launch the format-specific resize/normalize kernel and write NCHW float data in SRAM.
+    stage_start = ProfileClock::now();
+    if (input.format == PreprocessInputFormat::YUV_I420) {
+        launch_letterbox_resize_norm_i420_to_nchw_f32(run_stream,
+                                                      input_sram_,
+                                                      input.width,
+                                                      input.height,
+                                                      static_cast<float*>(model_input_sram_),
+                                                      model_width_,
+                                                      model_height_,
+                                                      letterbox.resized_width,
+                                                      letterbox.resized_height,
+                                                      letterbox.scale,
+                                                      letterbox.pad_x,
+                                                      letterbox.pad_y);
     }
-    if (!check_rt(rtMemcpyAsync(input_sram_,
-                                device_input,
-                                input_bytes,
-                                rtMemcpyDeviceToSram,
-                                run_stream),
-                  "rtMemcpyAsync preprocess DDR to SRAM")) {
-        return false;
-    }
-
-    const auto launch_channel = [&](int output_channel) {
-        if (input.format == PreprocessInputFormat::YUV_I420) {
-            launch_letterbox_resize_norm_i420_to_nchw_f32(
-                run_stream, input_sram_, input.width, input.height,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
-                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-                letterbox.pad_x, letterbox.pad_y, output_channel);
-        }
-        else if (input.format == PreprocessInputFormat::RGB_CHW) {
-            launch_letterbox_resize_norm_chw_u8_to_nchw_f32(
-                run_stream, input_sram_, input.width, input.height,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
-                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-                letterbox.pad_x, letterbox.pad_y, output_channel);
-        }
-        else {
-            launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(
-                run_stream, input_sram_, input.width, input.height,
-                input.format == PreprocessInputFormat::BGR_HWC,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
-                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-                letterbox.pad_x, letterbox.pad_y, output_channel);
-        }
-    };
-
-    if (partition_by_channel) {
-        for (int channel = 0; channel < 3; ++channel) {
-            launch_channel(channel);
-            auto* destination = static_cast<unsigned char*>(model_input_device) +
-                                static_cast<size_t>(channel) * model_plane_bytes;
-            if (!check_rt(rtGetLastError(), "RPP partitioned preprocessing kernel launch") ||
-                !check_rt(rtMemcpyAsync(destination, model_input_sram_, model_plane_bytes,
-                                        rtMemcpySramToDevice, run_stream),
-                          "rtMemcpyAsync preprocess plane SRAM to model input")) {
-                return false;
-            }
-        }
+    else if (input.format == PreprocessInputFormat::RGB_CHW) {
+        launch_letterbox_resize_norm_chw_u8_to_nchw_f32(run_stream,
+                                                        input_sram_,
+                                                        input.width,
+                                                        input.height,
+                                                        static_cast<float*>(model_input_sram_),
+                                                        model_width_,
+                                                        model_height_,
+                                                        letterbox.resized_width,
+                                                        letterbox.resized_height,
+                                                        letterbox.scale,
+                                                        letterbox.pad_x,
+                                                        letterbox.pad_y);
     }
     else {
-        launch_channel(-1);
-        if (!check_rt(rtGetLastError(), "RPP preprocessing kernel launch") ||
-            !check_rt(rtMemcpyAsync(model_input_device, model_input_sram_, model_input_bytes,
-                                    rtMemcpySramToDevice, run_stream),
-                      "rtMemcpyAsync preprocess SRAM to model input")) {
-            return false;
-        }
+        bool input_is_bgr = input.format == PreprocessInputFormat::BGR_HWC;
+        launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(run_stream,
+                                                        input_sram_,
+                                                        input.width,
+                                                        input.height,
+                                                        input_is_bgr,
+                                                        static_cast<float*>(model_input_sram_),
+                                                        model_width_,
+                                                        model_height_,
+                                                        letterbox.resized_width,
+                                                        letterbox.resized_height,
+                                                        letterbox.scale,
+                                                        letterbox.pad_x,
+                                                        letterbox.pad_y);
     }
-    if (!check_rt(rtEventRecord(preprocess_end_event_, run_stream),
-                  "rtEventRecord preprocess end") ||
-        !check_rt(rtEventSynchronize(preprocess_end_event_),
-                  "rtEventSynchronize preprocess end")) {
+
+    if (!check_rt(rtGetLastError(), "RPP preprocessing kernel launch")) {
+        if (owns_stream) {
+            rtStreamDestroy(run_stream);
+        }
+        return false;
+    }
+
+    if (!check_rt(rtStreamSynchronize(run_stream), "rtStreamSynchronize preprocess kernels")) {
+        if (owns_stream) {
+            rtStreamDestroy(run_stream);
+        }
         return false;
     }
     if (profile != nullptr) {
-        float preprocess_ms = 0.0F;
-        if (!check_rt(rtEventElapsedTime(&preprocess_ms, preprocess_start_event_,
-                                         preprocess_end_event_),
-                      "rtEventElapsedTime preprocess")) {
-            return false;
-        }
-        profile->resize_normalize_ms = preprocess_ms;
-        profile->total_ms = preprocess_ms;
-        if (input.memory_type == PreprocessMemoryType::Host) {
-            float h2d_ms = 0.0F;
-            if (!check_rt(rtEventElapsedTime(&h2d_ms, h2d_start_event_, h2d_end_event_),
-                          "rtEventElapsedTime preprocess H2D")) {
-                return false;
-            }
-            profile->host_to_device_ms = h2d_ms;
-        }
+        profile->resize_normalize_ms = elapsed_ms(stage_start);
     }
-    return true;
+    // Copy normalized model input from SRAM back to the runtime binding in device DDR.
+    if (!check_rt(rtMemcpy(model_input_device, model_input_sram_, model_input_bytes, rtMemcpySramToDevice),
+                  "rtMemcpy model input SRAM to DDR")) {
+        if (owns_stream) {
+            rtStreamDestroy(run_stream);
+        }
+        return false;
+    }
+    if (profile != nullptr) {
+        profile->total_ms = elapsed_ms(preprocess_start);
+    }
+
+    bool ok = true;
+    if (owns_stream) {
+        check_rt(rtStreamDestroy(run_stream), "rtStreamDestroy");
+    }
+    return ok;
 }
 
 /**
  * @brief Grow or reuse a device DDR buffer for preprocessing input staging.
  */
+bool RppYoloPreprocessor::runRgbTiled(const PreprocessInput& input,const void* device_input,
+                                      void* output,const LetterboxInfo& g,rtStream_t stream)
+{
+    releaseSramBuffers();
+    const size_t model_bytes=size_t(model_width_)*model_height_*3*sizeof(float);
+    if(!ensureSramBuffer(&model_input_sram_,&model_input_sram_capacity_,model_bytes))return false;
+    const int rw=g.resized_width,rh=g.resized_height,px=int(g.pad_x),py=int(g.pad_y);
+    const bool chw=input.format==PreprocessInputFormat::RGB_CHW;
+    const auto* base=static_cast<const unsigned char*>(device_input);
+    const size_t budget=size_t(20)<<20;
+    if(model_bytes>=budget)return false;
+    const size_t source_budget=std::min(size_t(8)<<20,budget-model_bytes);
+    const int max_source_rows=int(source_budget/(size_t(input.width)*3));
+    if(max_source_rows<4)return false;
+    const int stripe_rows=std::max(1,std::min(64,(max_source_rows-4)*rh/input.height));
+    for(int y=0;y<model_height_;y+=stripe_rows) {
+        const int rows=std::min(stripe_rows,model_height_-y);
+        const float scale=float(input.height)/rh;
+        int first=std::max(0,int((float(std::max(0,std::min(y-py,rh-1)))+.5f)*scale)-1);
+        int end=std::min(input.height,int((float(std::max(0,std::min(y+rows-1-py,rh-1)))+.5f)*scale)+2);
+        const int source_rows=end-first;
+        const size_t plane=size_t(input.width)*source_rows;
+        if(!ensureSramBuffer(&input_sram_,&input_sram_capacity_,plane*3))return false;
+        if(chw) {
+            for(int c=0;c<3;++c)if(!check_rt(rtMemcpy(static_cast<unsigned char*>(input_sram_)+c*plane,
+                base+(size_t(c)*input.height+first)*input.width,plane,rtMemcpyDeviceToSram),"RGB stripe to SRAM"))return false;
+        } else if(!check_rt(rtMemcpy(input_sram_,base+size_t(first)*input.width*3,plane*3,
+                                    rtMemcpyDeviceToSram),"RGB stripe to SRAM"))return false;
+        launch_letterbox_rgb_tile(stream,input_sram_,static_cast<float*>(model_input_sram_),
+            input.width,input.height,model_width_,model_height_,rw,rh,px,py,first,source_rows,y,rows,chw,
+            input.format==PreprocessInputFormat::BGR_HWC);
+        if(!check_rt(rtGetLastError(),"RGB stripe kernel") ||
+           !check_rt(rtStreamSynchronize(stream),"RGB stripe sync"))return false;
+    }
+    return check_rt(rtMemcpy(output,model_input_sram_,model_bytes,rtMemcpySramToDevice),"RGB model output");
+}
+
 bool RppYoloPreprocessor::ensureDeviceBuffer(void** buffer, size_t* capacity, size_t required_bytes)
 {
     // Reuse the current allocation when it is already large enough for this frame.
@@ -424,16 +445,13 @@ bool RppYoloPreprocessor::copyHostInputToDevice(const PreprocessInput& input,
         return false;
     }
     std::memcpy(host_input_pinned_, input.data, required);
-    if (!check_rt(rtEventRecord(h2d_start_event_, stream),
-                  "rtEventRecord preprocess H2D start") ||
-        !check_rt(rtMemcpyAsync(host_input_device_,
+    if (!check_rt(rtMemcpyAsync(host_input_device_,
                                 host_input_pinned_,
                                 required,
                                 rtMemcpyHostToDevice,
                                 stream),
                   "rtMemcpyAsync preprocess H2D") ||
-        !check_rt(rtEventRecord(h2d_end_event_, stream),
-                  "rtEventRecord preprocess H2D end")) {
+        !check_rt(rtStreamSynchronize(stream), "rtStreamSynchronize preprocess H2D")) {
         return false;
     }
     *device_input = host_input_device_;
@@ -454,9 +472,18 @@ bool RppYoloPreprocessor::validateInput(const PreprocessInput& input) const
         std::cerr << "Preprocessing input exceeds initialized maximum dimensions." << std::endl;
         return false;
     }
+    if (is_yuv_format(input.format) && input.format != PreprocessInputFormat::YUV_I420) {
+        std::cerr << "Unsupported YUV format. Only I420 is implemented." << std::endl;
+        return false;
+    }
     if (input.format == PreprocessInputFormat::YUV_I420 &&
         ((input.width % 2) != 0 || (input.height % 2) != 0)) {
         std::cerr << "I420 input width and height must be even." << std::endl;
+        return false;
+    }
+    if ((input.storage_width != 0 && input.storage_width != input.width) ||
+        (input.storage_height != 0 && input.storage_height != input.height)) {
+        std::cerr << "Padded storage requires the rpp-network preprocessing backend." << std::endl;
         return false;
     }
     if (!is_supported_format(input.format)) {
@@ -476,13 +503,15 @@ bool RppYoloPreprocessor::validateInput(const PreprocessInput& input) const
  */
 size_t rpp_preprocess_input_bytes(PreprocessInputFormat format, int width, int height)
 {
-    // The byte count must match the raw host buffer layout accepted by each application.
+    // The byte count must match the raw host buffer layout accepted by each demo.
     if (width <= 0 || height <= 0) {
         return 0;
     }
     size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
     switch (format) {
         case PreprocessInputFormat::YUV_I420:
+        case PreprocessInputFormat::NV12:
+        case PreprocessInputFormat::NV21:
             return pixels * 3U / 2U;
         case PreprocessInputFormat::RGB_HWC:
         case PreprocessInputFormat::BGR_HWC:
@@ -494,11 +523,11 @@ size_t rpp_preprocess_input_bytes(PreprocessInputFormat format, int width, int h
 }
 
 /**
- * @brief Compute YOLOv8 letterbox geometry for a source image and model input.
+ * @brief Compute YOLO letterbox geometry for a source image and model input.
  */
 LetterboxInfo make_letterbox_info(int source_width, int source_height, int model_width, int model_height)
 {
-    // Match YOLOv8 letterbox behavior: preserve aspect ratio and center the resized image.
+    // Match YOLO letterbox behavior: preserve aspect ratio and center the resized image.
     LetterboxInfo info;
     info.source_width = source_width;
     info.source_height = source_height;
@@ -508,6 +537,7 @@ LetterboxInfo make_letterbox_info(int source_width, int source_height, int model
     float scale_w = static_cast<float>(model_width) / static_cast<float>(source_width);
     float scale_h = static_cast<float>(model_height) / static_cast<float>(source_height);
     info.scale = std::min(scale_w, scale_h);
+    info.scale_x = info.scale_y = info.scale;
     info.resized_width = std::max(1, static_cast<int>(std::round(static_cast<float>(source_width) * info.scale)));
     info.resized_height = std::max(1, static_cast<int>(std::round(static_cast<float>(source_height) * info.scale)));
     float half_pad_x = (static_cast<float>(model_width) - static_cast<float>(info.resized_width)) * 0.5f;

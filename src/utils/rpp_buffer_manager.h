@@ -57,6 +57,7 @@ namespace samplesCommon {
             }
         }
 
+        /// Initialize the owned buffer size, storage type and allocation policy.
         GenericBuffer(GenericBuffer &&buf)
                 : mSize(buf.mSize), mCapacity(buf.mCapacity), mType(buf.mType), mBuffer(buf.mBuffer) {
             buf.mSize = 0;
@@ -65,6 +66,7 @@ namespace samplesCommon {
             buf.mBuffer = nullptr;
         }
 
+        /// Transfer resource ownership during move assignment without duplicating runtime handles.
         GenericBuffer &operator=(GenericBuffer &&buf) {
             if (this != &buf) {
                 freeFn(mBuffer);
@@ -129,6 +131,7 @@ namespace samplesCommon {
             return this->resize(samplesCommon::volume(dims));
         }
 
+        /// Release the resources owned by this GenericBuffer object.
         ~GenericBuffer() {
             freeFn(mBuffer);
         }
@@ -161,6 +164,7 @@ namespace samplesCommon {
 
     class DeviceFree {
     public:
+        /// Apply the configured allocation or release operation to the supplied buffer.
         void operator()(void *ptr) const {
             if (ptr != nullptr)
             {
@@ -172,6 +176,7 @@ namespace samplesCommon {
 
     class HostAllocator {
     public:
+        /// Apply the configured allocation or release operation to the supplied buffer.
         bool operator()(void **ptr, size_t size) const {
             if (rtHostAlloc(ptr, size, 0) != rtError_t::rtSuccess)
             {
@@ -185,6 +190,7 @@ namespace samplesCommon {
 
     class HostFree {
     public:
+        /// Apply the configured allocation or release operation to the supplied buffer.
         void operator()(void *ptr) const {
             if (ptr != nullptr)
             {
@@ -282,6 +288,7 @@ namespace samplesCommon {
             return managed_buffers_[index]->hostBuffer.nbBytes();
         }
 
+        /// Write the current buffer contents to the requested binary output file.
         void saveDataToFile(float *data, int size, std::string output_names) {
             FILE *fp_ort;
             fp_ort = fopen(output_names.c_str(), "w");
@@ -406,9 +413,11 @@ namespace samplesCommon {
             memcpyBuffers(true, false, true, stream, true);
         }
 
+        /// Release the resources owned by this RppBufferManager object.
         ~RppBufferManager() = default;
 
     private:
+        /// Look up a Host or device binding buffer by its engine binding name.
         void *getBuffer(const bool isHost, const std::string &tensorName) const {
             int index = engine_->getBindingIndex(tensorName.c_str());
             if (index == -1)

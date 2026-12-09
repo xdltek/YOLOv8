@@ -1,0 +1,166 @@
+{
+  "kernel_type": "app",
+  "kernel_num": 26,
+  "kernel_name": [
+    "yolov8_rpp_nms_bucket_identify",
+    "yolov8_rpp_nms_bitonic_sort",
+    "yolov8_rpp_nms_bitonic_post_iou_score_suppress_u8",
+    "yolov8_rpp_nms_bitonic_pre_count",
+    "yolov8_rpp_nms_count_scores",
+    "yolov8_rpp_nms_input_padding",
+    "yolov8_rpp_nms_input_padding_tail",
+    "yolov8_rpp_opt_vector_cvt_32_16",
+    "yolov8_rpp_nms_u16_bucket_top1_score_index",
+    "yolov8_rpp_nms_u16_bitonic_pre_iou_box_gather",
+    "yolov8_rpp_nms_u16_bitonic_selected_box_gather",
+    "yolov8_rpp_nms_u16_bitonic_box_scores_gather",
+    "yolov8_rpp_nms_u16_bitonic_finalize",
+    "yolov8_rpp_nms_u16_iou_class_agnostic",
+    "yolov8_rpp_nms_u16_iou_class_aware",
+    "yolov8_rpp_nms_u16_iou_class_agnostic_u8",
+    "yolov8_rpp_nms_u16_iou_class_aware_u8",
+    "yolov8_rpp_nms_u16_bitonic_post_iou_score_suppress",
+    "yolov8_rpp_nms_u32_bucket_top1_score_index",
+    "yolov8_rpp_nms_u32_bucket_top1_box_gather",
+    "yolov8_rpp_nms_u32_bitonic_pre_iou_box_gather",
+    "yolov8_rpp_nms_u32_bitonic_selected_box_gather",
+    "yolov8_rpp_nms_u32_bitonic_box_scores_gather",
+    "yolov8_rpp_nms_u32_bitonic_finalize",
+    "yolov8_rpp_nms_u32_iou_class_agnostic_u8",
+    "yolov8_rpp_nms_u32_iou_class_aware_u8"
+  ],
+  "output_dir": "./",
+  "asm_source_dir": "./",
+  "elf_name": "yolov8_rpp_nms_kernel",
+  "is_dummy": false,
+  "yolov8_rpp_nms_bucket_identify": {
+    "asm_source": "common/nms_bucket_identify.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_bitonic_sort": {
+    "asm_source": "common/nms_bitonic_sort.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_bitonic_post_iou_score_suppress_u8": {
+    "asm_source": "common/nms_bitonic_post_iou_score_suppress_u8.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_bitonic_pre_count": {
+    "asm_source": "common/nms_bitonic_pre_count.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_count_scores": {
+    "asm_source": "common/nms_count_scores.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_input_padding": {
+    "asm_source": "common/nms_input_padding.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_input_padding_tail": {
+    "asm_source": "common/nms_input_padding_tail.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_opt_vector_cvt_32_16": {
+    "asm_source": "common/opt_vector_cvt_32_16.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_bucket_top1_score_index": {
+    "asm_source": "u16/nms_u16_bucket_top1_score_index.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_bitonic_pre_iou_box_gather": {
+    "asm_source": "u16/nms_u16_bitonic_pre_iou_box_gather.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_bitonic_selected_box_gather": {
+    "asm_source": "u16/nms_u16_bitonic_selected_box_gather.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_bitonic_box_scores_gather": {
+    "asm_source": "u16/nms_u16_bitonic_box_scores_gather.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_bitonic_finalize": {
+    "asm_source": "u16/nms_u16_bitonic_finalize.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_iou_class_agnostic": {
+    "asm_source": "u16/nms_u16_iou_class_agnostic.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_iou_class_aware": {
+    "asm_source": "u16/nms_u16_iou_class_aware.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_iou_class_agnostic_u8": {
+    "asm_source": "u16/nms_u16_iou_class_agnostic_u8.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_iou_class_aware_u8": {
+    "asm_source": "u16/nms_u16_iou_class_aware_u8.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u16_bitonic_post_iou_score_suppress": {
+    "asm_source": "u16/nms_u16_bitonic_post_iou_score_suppress.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u32_bucket_top1_score_index": {
+    "asm_source": "u32/nms_u32_bucket_top1_score_index.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u32_bucket_top1_box_gather": {
+    "asm_source": "u32/nms_u32_bucket_top1_box_gather.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u32_bitonic_pre_iou_box_gather": {
+    "asm_source": "u32/nms_u32_bitonic_pre_iou_box_gather.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u32_bitonic_selected_box_gather": {
+    "asm_source": "u32/nms_u32_bitonic_selected_box_gather.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u32_bitonic_box_scores_gather": {
+    "asm_source": "u32/nms_u32_bitonic_box_scores_gather.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u32_bitonic_finalize": {
+    "asm_source": "u32/nms_u32_bitonic_finalize.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u32_iou_class_agnostic_u8": {
+    "asm_source": "u32/nms_u32_iou_class_agnostic_u8.s",
+    "concat_store": false,
+    "is_forward": true
+  },
+  "yolov8_rpp_nms_u32_iou_class_aware_u8": {
+    "asm_source": "u32/nms_u32_iou_class_aware_u8.s",
+    "concat_store": false,
+    "is_forward": true
+  }
+}

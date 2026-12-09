@@ -1,91 +1,55 @@
 <a id="english"></a>
 
-# RPP Inference Module
+# OpenRT Inference Module
 
 Language switch: click [English](#english) or [中文](#chinese) to jump to the corresponding section.
 
-This module wraps OpenRT inference for YOLOv8-compatible ONNX models.
-
 ## Responsibilities
 
-- Parse the ONNX model.
-- Build an SRAM-planned in-memory BF16 execution path from the complete ONNX graph at process startup.
-- Select one, two, or three device-connected engines from frontier tensor shapes and SRAM gates.
-- Own model input and output binding buffers.
-- Queue inference on the caller-provided RPP stream.
-- Expose model input shape, output shape, and tensor data types to the pipeline.
+Own model/network construction, bindings, execution contexts and streams. Reuse engines across frames; geometry changes rebuild the affected fused graph. No disk engine cache is loaded.
 
 ## Main API
 
-- `RppInferEngine::init()`
-  Builds an in-memory BF16 engine from ONNX and allocates its bindings.
-- `RppInferEngine::enqueue()`
-  Queues one inference pass using the current input binding and execution stream.
-- `RppInferEngine::getInputDeviceBuffer()`
-  Returns the device buffer consumed by preprocessing.
-- `RppInferEngine::getOutputDeviceBuffer()`
-  Returns the device buffer consumed by postprocessing.
+`RppInferEngine::init(bool, DataType)`, `execute()`, input/output buffer and shape queries; `RppFusedEngine::init/run`; NV12 `yolov8_nv12::Pipeline(Options)/run`.
 
 ## Input And Output
 
-- Input: YOLOv8-compatible ONNX model path.
-- Input binding: FP32 model input tensor.
-- Output binding: FP32 normalized rows for integrated 640×640 output, or six BF16 regression/class planes for larger split-head profiles.
+Separate model input is FLOAT or BF16 according to its producer, raw output FLOAT. General fused engine consumes Host image/I420 and returns compact detections; optional I420 RGB early/after output is borrowed. NV12 produces owning detection/RGB results.
 
 ## Main Files
 
-- `rpp_infer_engine.h`
-- `rpp_infer_engine.cpp`
+`rpp_infer_engine.*`, `rpp_fused_engine.*`, `rpp_onnx_build_config.h`, `nv12_pipeline.cpp`; shared graph construction lives in `rpp/graph`.
 
 ## Reuse Notes
 
-Reuse this module when the model can be loaded through the same OpenRT ONNX flow. Keep model-specific preprocessing, postprocessing, labels, and visualization outside this module.
-
-The planned engine set remains owned by `RppInferEngine` and is reused until that object is destroyed. Multi-engine paths retain the complete live DAG frontier in device DDR and do not transfer intermediate tensors to Host. At 2560×1440, the verified YOLOv8l profile uses two engines and YOLOv8x uses three; selection is based on tensor shapes rather than model filenames. The customer ONNX file is not rewritten, and no persistent engine file is required or generated.
+`onnx_opt` defaults off. Enabling it requests YOLOV8M_CONV_SWISH_FUSE. Do not combine opt-on with custom fusion config. Contexts must be destroyed before the streams they retain; shut down workers before trace/runtime teardown.
 
 ---
 
 <a id="chinese"></a>
 
-# RPP 推理模块
+# OpenRT 推理模块
 
 语言切换：点击 [English](#english) 或 [中文](#chinese) 跳转到对应语言章节。
 
-本模块封装 YOLOv8 兼容 ONNX 模型在 OpenRT 上的推理流程。
+## 独立模型：RppInferEngine
 
-## 模块职责
+`init(bool onnx_opt = false, infer1::DataType input_type = infer1::DataType::kFLOAT)` 解析 ONNX、设置输入类型、构建 BF16 engine、创建 context 并分配 binding。network 前处理由 Pipeline 传入 `kBF`；旧 letterbox 传入 `kFLOAT`。模型输出 binding 为 FLOAT。
 
-- 解析 ONNX 模型。
-- 在进程启动时从完整 ONNX 图构建经过 SRAM 规划的内存常驻 BF16 执行路径。
-- 根据 frontier tensor shape 和 SRAM 门槛自动选择一、二或三个 device 连接的 engine。
-- 管理模型输入和输出 binding buffer。
-- 在调用方提供的 RPP stream 上提交推理。
-- 向 pipeline 暴露模型输入尺寸、输出尺寸和 tensor 数据类型。
+`execute()` 消费当前输入 binding。`getInputDeviceBuffer()`、`getOutputDeviceBuffer()` 提供设备指针；形状、类型由初始化后的模型元数据查询。每次 init 先释放旧资源再冷构建，帧间复用内存 engine，不加载磁盘缓存。
 
-## 主要 API
+## 融合图：RppFusedEngine
 
-- `RppInferEngine::init()`
-  从 ONNX 构建内存常驻 BF16 engine，并分配 binding。
-- `RppInferEngine::enqueue()`
-  使用当前输入 binding 和执行 stream 提交一次推理。
-- `RppInferEngine::getInputDeviceBuffer()`
-  返回前处理写入的 device buffer。
-- `RppInferEngine::getOutputDeviceBuffer()`
-  返回后处理读取的 device buffer。
+`init(options)` 保存模型和执行配置，首帧根据源格式/尺寸构图；`run()` 完成输入暂存/H2D、图执行、紧凑结果回传及原图坐标恢复。源几何或存储布局变化会重建。
 
-## 输入输出
+构图流程：解析 ONNX → 拼接前处理 → 将模型输入消费者接到 BF16 特征 → 移除原模型输入/原始输出 → 拼接 classic nmspre/NMS/collect 或 SDK YOLO NMS → 按需标记原尺寸 RGB 输出 → 构建/捕获执行图。
 
-- 输入：YOLOv8 兼容 ONNX 模型路径。
-- 输入 binding：FP32 模型输入 tensor。
-- 输出 binding：640×640 集成输出使用 FP32 标准行；更大的拆分 head 使用六路 BF16 regression/class plane。
+early RGB 使用 `setBindingHostOutput()` 绑定 pinned 缓冲区，图内异步分支回传，尾部等待完成。`setOutputSramReleaseAfter()` 保留共享 RGB SRAM 到前处理特征完成，保护与 resize 的共用关系。`rgbHostBuffer()` 是借用指针，成功执行后可读，下一帧、重建或销毁可能覆盖/释放。
 
-## 主要文件
+## 构建配置与生命周期
 
-- `rpp_infer_engine.h`
-- `rpp_infer_engine.cpp`
+两种模式共用 `rpp_onnx_build_config.h`。`onnx_opt` 默认关闭；启用卷积/Swish优化时不能同时指定自定义 fusion config。配置通过唯一临时目录传入，构建结束后删除。
 
-## 复用说明
+先同步，再销毁 context、engine 及其依赖资源，最后销毁自有 stream。调用者提供的 stream 必须保持有效到 context 销毁之后。进程退出时先清理所有 worker，再关闭 trace 和 Runtime，最后恢复私有 SDK 配置。
 
-当模型可以通过相同的 OpenRT ONNX 流程加载时，可复用本模块。模型相关的前处理、后处理、标签和可视化逻辑应放在本模块之外。
-
-规划得到的 engine 集合由 `RppInferEngine` 持有，并持续复用到该对象销毁。多 engine 路径在 device DDR 中保留完整活跃 DAG frontier，不把中间 tensor 传回 Host。2560×1440 下，已验证的 YOLOv8l 使用两个 engine，YOLOv8x 使用三个；选择依据是 tensor shape，而不是模型文件名。应用不会改写客户 ONNX，也不需要或生成持久化 engine 文件。
+用法见[统一 Demo](../../demos/common/README.md)；驱动加载路径见[Graph IR Demo](../../demos/graph_ir/README.md)。

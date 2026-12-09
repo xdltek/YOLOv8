@@ -1,9 +1,0 @@
-RPP_NMS_OPT_1.0 {
-    global:
-        _ZN11rpp_nms_opt3Nms*;
-        _ZNK11rpp_nms_opt3Nms*;
-        _ZNK11rpp_nms_opt10NmsOutputs*;
-        _ZN11rpp_nms_opt14compileNmsPlan*;
-    local:
-        *;
-};

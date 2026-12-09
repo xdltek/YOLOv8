@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <memory>
 #include <string>
-#include <vector>
 
 /**
  * @brief Reusable OpenRT inference wrapper that owns the model engine, bindings, and context.
@@ -24,12 +23,15 @@ public:
      */
     explicit RppInferEngine(const std::string& onnx_path)
         : onnx_model_path_(onnx_path) {}
-    ~RppInferEngine();
 
     /**
-     * @brief Parse ONNX, build the OpenRT engine, allocate bindings, and create execution context.
+     * @brief Cold-build from ONNX on every call, then allocate bindings and create a context.
+     * Persistent engine caches are never read or written. A failed reinitialization
+     * does not retain the previous context as a fallback.
+     * input_type selects the external FLOAT or BF16 binding before allocation.
+     * onnx_opt enables the OpenStream YOLOV8M_CONV_SWISH_FUSE build flag.
      */
-    bool init();
+    bool init(bool onnx_opt = false, infer1::DataType input_type = infer1::DataType::kFLOAT);
 
     /**
      * @brief Return the model input tensor width derived from the ONNX binding.
@@ -56,10 +58,6 @@ public:
      * @brief Return the model output tensor data type.
      */
     infer1::DataType getOutputDataType() const { return output_data_type_; }
-    /** @brief Return true when high-resolution DFL/class planes are separate bindings. */
-    bool hasPlanarDflOutput() const { return output_is_planar_dfl_; }
-    /** @brief Return ordered reg/class bindings for strides 8, 16, and 32. */
-    std::vector<const void*> getPlanarDflOutputDeviceBuffers() const;
 
     /**
      * @brief Return the device buffer bound to the model input tensor.
@@ -71,48 +69,19 @@ public:
     void* getOutputDeviceBuffer() const;
 
     /**
-     * @brief Queue one inference pass on the caller-owned pipeline stream.
+     * @brief Execute the runtime context synchronously with current device bindings.
      */
-    bool enqueue(rtStream_t stream);
-
-    /**
-     * @brief Copy inference output bindings to binary files for offline validation.
-     *
-     * This debug-only path is never called by the default inference pipeline and
-     * its additional D2H copies must not be included in product performance data.
-     */
-    bool dumpOutputBindings(const std::string& output_prefix,
-                            rtStream_t stream) const;
-    /** @brief Copy the model input binding for preprocessing diagnostics. */
-    bool dumpInputBinding(const std::string& output_prefix,
-                          rtStream_t stream) const;
+    bool execute();
 
 private:
-    /** @brief Create execution state once and retain it for all submitted frames. */
-    bool ensureExecutionContext();
-    /** @brief Queue the runtime context without an implicit host synchronization. */
-    bool enqueueContext(rtStream_t stream);
+    /**
+     * @brief Run synchronous inference on the current execution context.
+     */
+    bool executeContext();
 
     std::shared_ptr<infer1::IEngine> engine_ptr_ {nullptr};
     std::shared_ptr<samplesCommon::RppBufferManager> buffer_ptr_ {nullptr};
     std::unique_ptr<infer1::IExecutionContext> context_ptr_ {nullptr};
-    std::shared_ptr<infer1::IEngine> backbone_engine_ptr_ {nullptr};
-    std::shared_ptr<samplesCommon::RppBufferManager> backbone_buffer_ptr_ {nullptr};
-    std::unique_ptr<infer1::IExecutionContext> backbone_context_ptr_ {nullptr};
-    std::shared_ptr<infer1::IEngine> middle_engine_ptr_ {nullptr};
-    std::shared_ptr<samplesCommon::RppBufferManager> middle_buffer_ptr_ {nullptr};
-    std::unique_ptr<infer1::IExecutionContext> middle_context_ptr_ {nullptr};
-    std::vector<std::string> stage_boundary_names_;
-    std::vector<void*> stage_boundary_buffers_;
-    std::vector<std::size_t> stage_boundary_offsets_;
-    std::vector<std::size_t> stage_boundary_bytes_;
-    std::vector<bool> stage_boundary_from_middle_;
-    std::vector<std::string> stage_input_names_;
-    std::vector<std::size_t> stage_input_offsets_;
-    void* stage_combined_buffer_ = nullptr;
-    std::size_t stage_combined_bytes_ = 0U;
-    bool stage_direct_boundary_binding_ = false;
-    bool staged_backbone_ = false;
 
     int input_width_ = 0;
     int input_height_ = 0;
@@ -121,9 +90,7 @@ private:
 
     std::string input_name_;
     std::string output_name_;
-    std::vector<std::string> output_names_;
-    bool output_is_planar_dfl_ = false;
-    infer1::Dims output_dimensions_;
+    infer1::Dims output_dimensions_{};
     infer1::DataType input_data_type_ {infer1::DataType::kFLOAT};
     infer1::DataType output_data_type_ {infer1::DataType::kFLOAT};
 };

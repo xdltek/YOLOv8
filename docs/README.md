@@ -1,41 +1,35 @@
 <a id="english"></a>
 
-# Project Documentation
+# Documentation
 
-Language switch: click [English](#english) or [中文](#chinese) to jump to the corresponding section.
+[English](#english) | [中文](#chinese)
 
-This directory contains public project documentation and reusable assets for the YOLOv8 RPP inference demo.
-
-## Guides
-
-Click a document path below to jump to the corresponding guide:
-
-- [API documentation](api/README.md): reusable module API index.
-- [RGB image demo](../demos/rgb_image/README.md): RGB/BGR image demo guide.
-- [I420 YUV frame demo](../demos/yuv_frame/README.md): I420 YUV frame demo guide.
-- [RPP acceleration modules](../rpp/README.md): RPP execution layer guide.
-- [YOLOv8 NMS reference design](design/YOLOv8_NMS_Reference_Design.md): offline FP32/BF16 and Greedy/Fast-NMS diagnostic design.
-- [Validation tools](../tools/validation/README.md): machine-readable model, detection, and NMS consistency checks.
-- [Release notes](../ReleaseNote.md): project release notes.
+| Step | Document |
+|---|---|
+| Understand inputs, build and run | [Project README](../README.md) |
+| Test existing code | [Validation commands](../tools/validation/regression/README.md) |
+| Call Pipeline from your program and deploy | [API and integration](api/README.md) |
+| Image / I420 details | [RGB](../demos/rgb_image/README.md), [I420](../demos/yuv_frame/README.md), [shared CLI](../demos/common/README.md) |
+| NV12 planes, geometry and parameters | [NV12](../demos/nv12/README.md) |
+| Export and replay a driver graph | [Graph IR](../demos/graph_ir/README.md) |
+| Module implementation | [RPP modules](../rpp/README.md), [NMS design](design/YOLOv8_NMS_Reference_Design.md) |
+| Optional tracing | [Trace](../src/perf/README.md) |
 
 ---
 
 <a id="chinese"></a>
 
-# 项目文档
+# 文档导航
 
-语言切换：点击 [English](#english) 或 [中文](#chinese) 跳转到对应语言章节。
+[English](#english) | [中文](#chinese)
 
-本目录用于放置 YOLOv8 RPP 推理 demo 的公开项目文档和可复用资源。
-
-## 文档导航
-
-点击下方文档路径可跳转到对应说明：
-
-- [API 文档](api/README.md)：可复用模块 API 索引。
-- [RGB 图片 demo](../demos/rgb_image/README.md)：RGB/BGR 图片 demo 指南。
-- [I420 YUV 帧 demo](../demos/yuv_frame/README.md)：I420 YUV 帧 demo 指南。
-- [RPP 加速模块](../rpp/README.md)：RPP 执行层说明。
-- [YOLOv8 NMS 参考设计](design/YOLOv8_NMS_Reference_Design.md)：离线 FP32/BF16 与 Greedy/Fast-NMS 诊断设计。
-- [验证工具](../tools/validation/README.md)：模型、检测结果和 NMS 一致性的机器可读检查。
-- [发布说明](../ReleaseNote.md)：项目发布说明。
+| 步骤 | 文档 |
+|---|---|
+| 了解输入、构建和运行 | [工程README](../README.md) |
+| 用现有代码测试 | [验证命令](../tools/validation/regression/README.md) |
+| 在业务程序调用Pipeline及部署 | [API与集成](api/README.md) |
+| 图片/I420详细参数 | [RGB](../demos/rgb_image/README.md)、[I420](../demos/yuv_frame/README.md)、[共享CLI](../demos/common/README.md) |
+| NV12平面、几何和调参 | [NV12](../demos/nv12/README.md) |
+| 导图与驱动回放 | [Graph IR](../demos/graph_ir/README.md) |
+| 模块实现 | [RPP模块](../rpp/README.md)、[NMS设计](design/YOLOv8_NMS_Reference_Design.md) |
+| 可选trace | [Trace](../src/perf/README.md) |

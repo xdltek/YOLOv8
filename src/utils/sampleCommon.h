@@ -71,6 +71,7 @@ using namespace infer1;
 
 #define CHECK_RETURN(status, val) CHECK_RETURN_W_MSG(status, val, "")
 
+/// Abort after reporting a non-success CUDA-style RPP runtime status.
 constexpr void checkRTError(rtError_t error) {
     if (error == rtError_t::rtSuccess) {
         return;
@@ -86,10 +87,12 @@ constexpr long long int operator "" _GiB(unsigned long long val) {
     return val * (1 << 30);
 }
 
+/// Convert an integer MiB literal to its byte count.
 constexpr long long int operator "" _MiB(unsigned long long val) {
     return val * (1 << 20);
 }
 
+/// Convert an integer KiB literal to its byte count.
 constexpr long long int operator "" _KiB(unsigned long long val) {
     return val * (1 << 10);
 }
@@ -100,23 +103,29 @@ namespace samplesCommon {
 
 class HostMemory {
 public:
+    /// Require explicit construction with the necessary buffer or resource parameters.
     HostMemory() = delete;
 
+    /// Borrow the data pointer held by this buffer wrapper.
     virtual void *data() const noexcept {
         return mData;
     }
 
+    /// Return the stored element count.
     virtual std::size_t size() const noexcept {
         return mSize;
     }
 
+    /// Return the SDK element type associated with this Host-memory buffer.
     virtual infer1::DataType type() const noexcept {
         return mType;
     }
 
+    /// Provide virtual destruction for concrete typed Host-memory subclasses.
     virtual ~HostMemory() {}
 
 protected:
+    /// Initialize the Host-memory descriptor with its element count and SDK type.
     HostMemory(std::size_t size, infer1::DataType type)
             : mData{nullptr}, mSize(size), mType(type) {
     }
@@ -130,15 +139,18 @@ protected:
 template<typename ElemType, DataType dataType>
 class TypedHostMemory : public HostMemory {
 public:
+    /// Bind the typed Host-memory ownership and element representation.
     explicit TypedHostMemory(std::size_t size)
             : HostMemory(size, dataType) {
         mData = new ElemType[size];
     };
 
+    /// Release the resources owned by this TypedHostMemory object.
     ~TypedHostMemory() noexcept {
         delete[](ElemType *) mData;
     }
 
+    /// Borrow the underlying untyped Host-memory storage.
     ElemType *raw() noexcept {
         return static_cast<ElemType *>(data());
     }
@@ -158,6 +170,7 @@ std::vector<size_t> argMagnitudeSort(Iter begin, Iter end) {
     return indices;
 }
 
+/// Read the requested reference values from a text fixture.
 inline bool readReferenceFile(const std::string &fileName, std::vector<std::string> &refVector) {
     std::ifstream infile(fileName);
     if (!infile.is_open()) {
@@ -174,6 +187,7 @@ inline bool readReferenceFile(const std::string &fileName, std::vector<std::stri
     return true;
 }
 
+/// Select the highest-scoring class from the supplied classifier output.
 template<typename T>
 std::vector<std::string> classify(
         const std::vector<std::string> &refVector, const std::vector<T> &output, const size_t topK) {
@@ -236,22 +250,28 @@ inline void setAllDynamicRanges(INetworkDefinition *network, float inRange = 2.0
 
 class TimerBase {
 public:
+    /// Start the trace or stopwatch interval owned by this object.
     virtual void start() {}
 
+    /// Stop the active stopwatch interval and accumulate elapsed time.
     virtual void stop() {}
 
+    /// Return the accumulated elapsed time in microseconds.
     float microseconds() const noexcept {
         return mMs * 1000.f;
     }
 
+    /// Convert an interval or elapsed timestamp to milliseconds.
     float milliseconds() const noexcept {
         return mMs;
     }
 
+    /// Return the accumulated elapsed time in seconds.
     float seconds() const noexcept {
         return mMs / 1000.f;
     }
 
+    /// Clear stopwatch accumulation and reset its timing state.
     void reset() noexcept {
         mMs = 0.f;
     }
@@ -265,10 +285,12 @@ class CpuTimer : public TimerBase {
 public:
     using clock_type = Clock;
 
+    /// Start the trace or stopwatch interval owned by this object.
     void start() {
         mStart = Clock::now();
     }
 
+    /// Stop the active stopwatch interval and accumulate elapsed time.
     void stop() {
         mStop = Clock::now();
         mMs += std::chrono::duration<float, std::milli>{mStop - mStart}.count();
@@ -280,6 +302,7 @@ private:
 
 using PreciseCpuTimer = CpuTimer<std::chrono::high_resolution_clock>;
 
+/// Return a printable name for the SDK element type.
 inline std::string data_type_to_string(infer1::DataType t) {
     switch (t) {
         case infer1::DataType::kFLOAT:
@@ -307,6 +330,7 @@ inline std::string data_type_to_string(infer1::DataType t) {
     }
 }
 
+/// Return the storage bytes for one supported SDK element.
 inline uint32_t getElementSize(infer1::DataType t) {
     switch (t) {
         case infer1::DataType::kINT32:
@@ -315,12 +339,8 @@ inline uint32_t getElementSize(infer1::DataType t) {
             return 4;
         case infer1::DataType::kHALF:
         case infer1::DataType::kBF:
-        case infer1::DataType::kINT16:
-        case infer1::DataType::kUINT16:
             return 2;
         case infer1::DataType::kINT8:
-        case infer1::DataType::kUINT8:
-        case infer1::DataType::kBOOL:
             return 1;
         default:
             throw std::runtime_error("unsupported data type: " + data_type_to_string(t));
@@ -329,22 +349,25 @@ inline uint32_t getElementSize(infer1::DataType t) {
     //return 0;
 }
 
+/// Compute the tensor element count from its stored dimensions.
 inline int64_t volume(const infer1::Dims &d) {
     return std::accumulate(d.d, d.d + d.nbDims, 1, std::multiplies<int64_t>());
 }
 
+/// Count regular files in the requested directory, ignoring nested directories.
 inline int count_files(const std::filesystem::path& dir) {
     if (!std::filesystem::exists(dir) || !std::filesystem::is_directory(dir))
-        return -1; // 路径无效
+        return -1; // Invalid path.
 
     int count = 0;
     for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-        if (entry.is_regular_file()) // 只统计文件，跳过目录
+        if (entry.is_regular_file()) // Count regular files only; skip directories.
             count++;
     }
     return count;
 }
 
+/// Create the requested output directory when it is absent.
 inline bool create_folder(const std::string& file_full_path)
 {
     std::filesystem::path full(file_full_path);
@@ -361,6 +384,7 @@ inline bool create_folder(const std::string& file_full_path)
     return result;
 }
 
+/// Compute mean squared error between equal-size reference and actual arrays.
 inline float get_mean_square_error(const float* expected_values, const float* actual_values, size_t size,
                                    float& error_acc, float& amp_acc) {
 
@@ -378,6 +402,7 @@ inline float get_mean_square_error(const float* expected_values, const float* ac
     return (error_acc / amp_acc);
 }
 
+    /// Check whether the requested input file can be opened.
     inline bool file_exists(const std::string& file_path)
     {
         std::ifstream f(file_path.c_str());
@@ -387,11 +412,13 @@ inline float get_mean_square_error(const float* expected_values, const float* ac
         return exists;
     }
 
+    /// Resolve the seed used to reproduce random test input generation.
     inline unsigned int get_random_seed() {
         std::random_device rd;
         return rd();
     }
 
+    /// Fill the supplied array with reproducible pseudo-random values.
     inline void fill_random_data(float* ptr, size_t size, unsigned int seed, float min, float max) {
         //std::default_random_engine engine(seed);
         std::mt19937 engine(seed);
@@ -402,6 +429,7 @@ inline float get_mean_square_error(const float* expected_values, const float* ac
         }
     }
 
+    /// Fill the supplied array with reproducible pseudo-random values.
     inline void fill_random_data(std::vector<float>& fixed_vector_to_fill, unsigned int seed, float min, float max) {
         fill_random_data(fixed_vector_to_fill.data(), fixed_vector_to_fill.size(), seed, min, max);
     }
@@ -466,15 +494,24 @@ inline float get_mean_square_error(const float* expected_values, const float* ac
 
 } // namespace samplesCommon
 
+/// Return whether global stopwatch measurements are enabled.
 extern bool IsGlobalStopwatchEnabled();
+/// Enable or disable the shared stopwatch facility.
 extern void SetGlobalStopwatchStatus(bool enable);
 
+/// Start the named shared stopwatch.
 extern void StartGlobalStopwatch();
+/// Stop and accumulate the named shared stopwatch.
 extern void StopGlobalStopwatch();
+/// Record the current measurement of the named shared stopwatch.
 extern void RecordGlobalStopwatch(const std::string& text);
+/// Clear accumulated measurements for the named shared stopwatch.
 extern void ResetGlobalStopwatch();
+/// Report whether the named shared stopwatch is currently active.
 extern bool IsGlobalStopwatchRunning();
+/// Print the shared stopwatch measurement in milliseconds.
 extern void ShowStopwatchInMilliseconds();
+/// Print the shared stopwatch measurement in microseconds.
 extern void ShowStopwatchInMicroseconds();
 
 

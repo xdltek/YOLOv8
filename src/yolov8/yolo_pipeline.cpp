@@ -6,6 +6,7 @@
 
 #include "perf_trace_session.h"
 #include "rpp_infer_engine.h"
+#include "rpp_fused_engine.h"
 #include "rpp_yolov8_postprocessor.h"
 #include "rpp_yolo_preprocessor.h"
 
@@ -24,14 +25,10 @@ namespace
  */
 bool update_config_from_model(const RppInferEngine& infer_engine, YoloV8Config& config)
 {
-    const bool valid_output_type = infer_engine.hasPlanarDflOutput()
-        ? infer_engine.getOutputDataType() == infer1::DataType::kBF
-        : infer_engine.getOutputDataType() == infer1::DataType::kFLOAT;
-    if (infer_engine.getInputDataType() != infer1::DataType::kFLOAT ||
-        !valid_output_type) {
-        std::cerr << "YOLOv8 requires an FP32 input, FP32 integrated rows, or "
-                     "BF16 planar DFL bindings."
-                  << std::endl;
+    if ((infer_engine.getInputDataType() != infer1::DataType::kFLOAT &&
+         infer_engine.getInputDataType() != infer1::DataType::kBF) ||
+        infer_engine.getOutputDataType() != infer1::DataType::kFLOAT) {
+        std::cerr << "YOLOv8 requires FLOAT/BF16 input and FLOAT output tensors." << std::endl;
         return false;
     }
 
@@ -45,10 +42,9 @@ bool update_config_from_model(const RppInferEngine& infer_engine, YoloV8Config& 
         return false;
     }
 
-    // Standard normalized exports use [rows, 4 + classes]. The adaptive
-    // high-resolution path reports [rows, 4 * DFL bins + classes] because its
-    // per-scale planes are decoded after inference. Both paths derive their
-    // class count from tensor semantics instead of model names or resolutions.
+    // Standard YOLOv8 detection exports use [1, 4 + classes, anchors] or
+    // [1, anchors, 4 + classes]. Infer the class count from the smaller of
+    // the two non-batch axes so COCO and OIV7 heads share the same pipeline.
     int first_axis = -1;
     int second_axis = -1;
     for (int i = 0; i < config.output_dimensions.nbDims; ++i) {
@@ -72,13 +68,7 @@ bool update_config_from_model(const RppInferEngine& infer_engine, YoloV8Config& 
         return false;
     }
     const int feature_channels = std::min(first_axis, second_axis);
-    config.class_count = infer_engine.hasPlanarDflOutput()
-        ? feature_channels - 64
-        : feature_channels - 4;
-    if (config.class_count <= 0) {
-        std::cerr << "Unable to infer a valid YOLOv8 class count." << std::endl;
-        return false;
-    }
+    config.class_count = feature_channels - 4;
     return true;
 }
 
@@ -99,16 +89,7 @@ YoloV8Pipeline::YoloV8Pipeline() = default;
 /**
  * @brief Destroy module owners and release runtime resources.
  */
-YoloV8Pipeline::~YoloV8Pipeline()
-{
-    if (pipeline_stream_ != nullptr) rtStreamSynchronize(pipeline_stream_);
-    postprocessor_.reset();
-    preprocessor_.reset();
-    infer_engine_.reset();
-    if (inference_start_event_ != nullptr) rtEventDestroy(inference_start_event_);
-    if (inference_end_event_ != nullptr) rtEventDestroy(inference_end_event_);
-    if (pipeline_stream_ != nullptr) rtStreamDestroy(pipeline_stream_);
-}
+YoloV8Pipeline::~YoloV8Pipeline() = default;
 
 /**
  * @brief Initialize model runtime, derive tensor shapes, and build postprocessing.
@@ -116,26 +97,75 @@ YoloV8Pipeline::~YoloV8Pipeline()
 bool YoloV8Pipeline::init(const YoloV8PipelineOptions& options, const std::vector<std::string>& class_names)
 {
     PERF_SCOPE_CATE("yolov8_pipeline_init", "yolov8");
+    initialized_ = false;
+    fused_engine_.reset();
+    postprocessor_.reset();
+    infer_engine_.reset();
+    network_preprocessor_.reset();
+    preprocessor_.reset();
+    preprocessor_width_ = preprocessor_height_ = 0;
     // Preserve caller options, but enforce at least one inference pass per pipeline run.
     options_ = options;
     if (options_.inference_count <= 0) {
         options_.inference_count = 1;
     }
+    if(options.yolo_nms!=YoloNmsImplementation::Classic && options.yolo_nms!=YoloNmsImplementation::Performance &&
+       options.yolo_nms!=YoloNmsImplementation::Balanced && options.yolo_nms!=YoloNmsImplementation::Accuracy) {
+        std::cerr<<"Invalid YOLO NMS implementation.\n";return false;
+    }
+    if(options.yolo_nms!=YoloNmsImplementation::Classic) {
+#ifndef YOLO_ENABLE_YOLO_NMS
+        std::cerr<<"This build does not include addYoloNms support.\n";return false;
+#endif
+        if(options.execution_mode!=ExecutionMode::FusedNetwork) {
+            std::cerr<<"addYoloNms requires fused-network execution.\n";return false;
+        }
+    }
     config_ = options.config;
     if (!class_names.empty()) {
         config_.class_count = static_cast<int>(class_names.size());
     }
-    if (rtStreamCreate(&pipeline_stream_) != rtSuccess ||
-        rtEventCreateWithFlags(&inference_start_event_, rtEventEnableTiming) != rtSuccess ||
-        rtEventCreateWithFlags(&inference_end_event_, rtEventEnableTiming) != rtSuccess) {
-        std::cerr << "Unable to create the YOLOv8 pipeline stream or timing events."
-                  << std::endl;
+
+    const auto resize_impl=options_.network_preprocess.resize_impl;
+    if ((resize_impl!=ResizeImplementation::Auto && resize_impl!=ResizeImplementation::Sdk &&
+         resize_impl!=ResizeImplementation::Plugin) ||
+        (resize_impl==ResizeImplementation::Sdk && options_.network_preprocess.resize_mode!=infer1::ResizeMode::kNEAREST) ||
+        (options_.preprocess_backend==PreprocessBackend::FusedKernel && resize_impl!=ResizeImplementation::Auto)) {
+        std::cerr<<"Invalid resize implementation/backend combination."<<std::endl;return false;
+    }
+    if (options_.preprocess_backend != PreprocessBackend::FusedKernel &&
+        options_.preprocess_backend != PreprocessBackend::RppNetwork) {
+        std::cerr << "Unknown preprocessing backend." << std::endl;
         return false;
     }
-
+    if (options_.preprocess_backend == PreprocessBackend::FusedKernel &&
+        (options_.network_preprocess.full_range || options_.network_preprocess.resize_mode != infer1::ResizeMode::kNEAREST)) {
+        std::cerr << "Full range and selectable resize require --preprocess-backend rpp-network." << std::endl;
+        return false;
+    }
+    if (options_.onnx_opt && !options_.fusion_config.empty()) {
+        std::cerr<<"--onnx-opt on cannot be combined with --fusion-config; configure infer_flag in the JSON and use --onnx-opt off.\n";return false;
+    }
+    if ((options_.rgb_host_output!=RgbHostOutput::Disabled && options_.rgb_host_output!=RgbHostOutput::Early &&
+         options_.rgb_host_output!=RgbHostOutput::AfterGraph) ||
+        (options_.rgb_host_output!=RgbHostOutput::Disabled && options_.execution_mode!=ExecutionMode::FusedNetwork)) {
+        std::cerr<<"RGB host output requires fused-network execution and a valid transfer mode.\n";return false;
+    }
+    if(options_.execution_mode==ExecutionMode::FusedNetwork) {
+        if(options_.preprocess_backend!=PreprocessBackend::RppNetwork || options_.inference_count!=1 || options_.network_preprocess.export_rgb) {
+            std::cerr<<"Fused network requires rpp-network, inference_count=1 and RGB debug output disabled.\n";return false;
+        }
+        fused_engine_=std::make_unique<RppFusedEngine>();
+        if(!fused_engine_->init(options_))return false;
+        config_=fused_engine_->config();initialized_=true;return true;
+    }
+    if(options_.execution_mode!=ExecutionMode::Separate || !options_.export_ir_dir.empty() || !options_.fusion_config.empty()) {
+        std::cerr<<"Graph export/config require fused-network execution.\n";return false;
+    }
     // Build the model engine first so input/output dimensions can drive downstream modules.
     infer_engine_ = std::make_unique<RppInferEngine>(options.model_path);
-    if (!infer_engine_->init()) {
+    if (!infer_engine_->init(options_.onnx_opt, options_.preprocess_backend == PreprocessBackend::RppNetwork
+                             ? infer1::DataType::kBF : infer1::DataType::kFLOAT)) {
         std::cerr << "Failed to initialize RPP inference engine." << std::endl;
         return false;
     }
@@ -148,6 +178,10 @@ bool YoloV8Pipeline::init(const YoloV8PipelineOptions& options, const std::vecto
         return false;
     }
 
+    if (options_.preprocess_backend == PreprocessBackend::RppNetwork) {
+        network_preprocessor_ = std::make_unique<RppNetworkPreprocessor>();
+        if (!network_preprocessor_->init(config_.input_width, config_.input_height, options_.network_preprocess)) return false;
+    }
     initialized_ = true;
     return true;
 }
@@ -160,25 +194,8 @@ bool YoloV8Pipeline::initPostprocessor(const std::vector<std::string>& class_nam
     PERF_SCOPE_CATE("yolov8_pipeline_init_postprocess", "postprocess");
     (void)class_names;
 
-    YoloV8PostprocessConfig postprocess_config;
-    postprocess_config.output_rows = config_.output_dimensions.d[0];
-    postprocess_config.output_dimensions = config_.output_dimensions.d[1];
-    postprocess_config.class_count = config_.class_count;
-    postprocess_config.confidence_threshold = config_.score_threshold;
-    postprocess_config.nms_threshold = config_.nms_threshold;
-    postprocess_config.max_output_boxes = 300;
-    postprocess_config.agnostic = config_.agnostic;
-    postprocess_config.has_box_confidence = false;
-    postprocess_config.has_dfl_logits = infer_engine_->hasPlanarDflOutput();
-    postprocess_config.dfl_planar_output = infer_engine_->hasPlanarDflOutput();
-    postprocess_config.dfl_bins = 16;
-    postprocess_config.output_is_fp32 =
-        infer_engine_->getOutputDataType() == infer1::DataType::kFLOAT;
-    postprocess_config.input_width = config_.input_width;
-    postprocess_config.input_height = config_.input_height;
-
     postprocessor_ = std::make_unique<YoloV8Postprocessor>();
-    return postprocessor_->init(postprocess_config);
+    return postprocessor_->init(config_);
 }
 
 /**
@@ -237,7 +254,8 @@ bool YoloV8Pipeline::runI420(const void* yuv_data,
                              int width,
                              int height,
                              std::vector<Detection>& detections,
-                             YoloV8StageTimes* times)
+                             YoloV8StageTimes* times,
+                             int storage_width, int storage_height)
 {
     return runInput(yuv_data,
                     yuv_bytes,
@@ -248,13 +266,7 @@ bool YoloV8Pipeline::runI420(const void* yuv_data,
                     true,
                     static_cast<int>(PreprocessInputFormat::YUV_I420),
                     detections,
-                    times);
-}
-
-bool YoloV8Pipeline::dumpInferenceOutputs(const std::string& output_prefix) const
-{
-    return initialized_ && infer_engine_ != nullptr && pipeline_stream_ != nullptr &&
-        infer_engine_->dumpOutputBindings(output_prefix, pipeline_stream_);
+                    times, storage_width, storage_height);
 }
 
 /**
@@ -269,10 +281,11 @@ bool YoloV8Pipeline::runInput(const void* data,
                               bool continuous,
                               int format,
                               std::vector<Detection>& detections,
-                              YoloV8StageTimes* times)
+                              YoloV8StageTimes* times,
+                              int storage_width, int storage_height)
 {
     PERF_SCOPE_CATE("yolov8_pipeline_run", "yolov8");
-    if (!initialized_ || infer_engine_ == nullptr || postprocessor_ == nullptr) {
+    if (!initialized_ || (!fused_engine_ && (infer_engine_ == nullptr || postprocessor_ == nullptr))) {
         std::cerr << "YOLOv8 pipeline has not been initialized." << std::endl;
         return false;
     }
@@ -288,17 +301,26 @@ bool YoloV8Pipeline::runInput(const void* data,
     (void)row_stride_bytes;
     (void)channels;
 
-    // Each call owns its output vector and records wall-clock end-to-end latency.
+    if(fused_engine_) {
+        if(format==static_cast<int>(PreprocessInputFormat::BGR_HWC) && (channels!=3 || row_stride_bytes!=width*3)) {
+            std::cerr<<"Fused RGB input requires tightly packed three-channel UINT8 data.\n";return false;
+        }
+        PreprocessInput input;input.data=data;input.bytes=bytes;input.width=width;input.height=height;
+        input.storage_width=storage_width;input.storage_height=storage_height;
+        input.format=static_cast<PreprocessInputFormat>(format);input.memory_type=PreprocessMemoryType::Host;
+        return fused_engine_->run(input,detections,times);
+    }
+    // Each call owns its output vector and reports compute latency separately from transfer fields.
     detections.clear();
     YoloV8StageTimes local_times;
-    const auto total_begin = std::chrono::steady_clock::now();
 
     LetterboxInfo letterbox;
     RppPreprocessProfile preprocess_profile;
+    auto preprocess_start = std::chrono::high_resolution_clock::now();
     {
         PERF_SCOPE_CATE("yolov8_pipeline_preprocess_stage", "preprocess");
         // Preprocessing workspaces are sized lazily to match the largest source seen so far.
-        if (!ensurePreprocessor(width, height)) {
+        if (options_.preprocess_backend == PreprocessBackend::FusedKernel && !ensurePreprocessor(width, height)) {
             return false;
         }
 
@@ -309,95 +331,76 @@ bool YoloV8Pipeline::runInput(const void* data,
         input.format = static_cast<PreprocessInputFormat>(format);
         input.memory_type = PreprocessMemoryType::Host;
         input.bytes = bytes;
+        input.storage_width = storage_width;
+        input.storage_height = storage_height;
 
-        // RPP writes the normalized model tensor directly into the inference input binding.
-        if (!preprocessor_->run(input,
-                                infer_engine_->getInputDeviceBuffer(),
-                                letterbox,
-                                pipeline_stream_,
-                                &preprocess_profile)) {
-            return false;
-        }
-        // High-resolution planar DFL inference needs the SRAM returned by the
-        // synchronized channel-partitioned preprocessor. Lower resolutions keep
-        // their workspace resident to avoid per-frame allocation overhead.
-        if (postprocessor_->usesTemporarySram() ||
-            infer_engine_->hasPlanarDflOutput()) {
+        // Both backends write directly into the inference input binding and complete before inference.
+        if (network_preprocessor_) {
+            if (!network_preprocessor_->run(input, infer_engine_->getInputDeviceBuffer(),
+                                           letterbox, nullptr, &preprocess_profile)) return false;
+        } else {
+            if (!preprocessor_->run(input, infer_engine_->getInputDeviceBuffer(),
+                                    letterbox, nullptr, &preprocess_profile)) return false;
             preprocessor_->releaseSramBuffers();
         }
     }
-    local_times.preprocess_ms = preprocess_profile.total_ms;
+    auto preprocess_stop = std::chrono::high_resolution_clock::now();
+    local_times.preprocess_ms = preprocess_profile.total_ms > 0.0 ?
+                                preprocess_profile.total_ms :
+                                elapsed_ms(preprocess_start, preprocess_stop);
     local_times.input_h2d_ms = preprocess_profile.host_to_device_ms;
     local_times.input_h2d_bytes = preprocess_profile.host_to_device_bytes;
 
-    // Capture preprocessing evidence before OpenRT can reuse the input binding.
-    // The dump runs once (normally during warmup) and remains disabled unless
-    // an explicit debug prefix was provided by the demo.
-    if (!options_.debug_dump_prefix.empty() && !debug_input_dumped_) {
-        if (!infer_engine_->dumpInputBinding(options_.debug_dump_prefix,
-                                             pipeline_stream_)) {
-            return false;
-        }
-        debug_input_dumped_ = true;
-    }
-
-    if (rtEventRecord(inference_start_event_, pipeline_stream_) != rtSuccess) return false;
+    auto inference_start = std::chrono::high_resolution_clock::now();
     {
         PERF_SCOPE_CATE("yolov8_pipeline_inference_stage", "inference");
         // Demos control warmup separately; this loop is the explicit per-run inference count.
         for (int i = 0; i < options_.inference_count; ++i) {
-            if (!infer_engine_->enqueue(pipeline_stream_)) {
+            if (!infer_engine_->execute()) {
                 return false;
             }
         }
     }
-    if (rtEventRecord(inference_end_event_, pipeline_stream_) != rtSuccess) return false;
+    auto inference_stop = std::chrono::high_resolution_clock::now();
+    local_times.inference_ms = elapsed_ms(inference_start, inference_stop);
+
     YoloV8PostprocessProfile postprocess_profile;
+    auto postprocess_start = std::chrono::high_resolution_clock::now();
     {
         PERF_SCOPE_CATE("yolov8_pipeline_postprocess_stage", "postprocess");
         // Postprocessing consumes the device output buffer and restores boxes to source coordinates.
         if (!postprocessor_->run(infer_engine_->getOutputDeviceBuffer(),
                                  letterbox,
                                  detections,
-                                 pipeline_stream_,
-                                 &postprocess_profile,
-                                 infer_engine_->getPlanarDflOutputDeviceBuffers())) {
+                                 nullptr,
+                                 &postprocess_profile)) {
             return false;
         }
     }
-    float inference_ms = 0.0F;
-    if (rtEventElapsedTime(&inference_ms, inference_start_event_,
-                           inference_end_event_) != rtSuccess) {
-        return false;
-    }
-    local_times.inference_ms = inference_ms;
-    local_times.postprocess_ms = postprocess_profile.nms_device_ms;
-    local_times.postprocess_filter_ms = postprocess_profile.class_filter_device_ms;
-    local_times.postprocess_decode_ms = postprocess_profile.dfl_decode_device_ms;
-    local_times.postprocess_pack_ms = postprocess_profile.head_pack_device_ms;
-    local_times.postprocess_candidate_ms = postprocess_profile.candidate_compact_device_ms;
-    local_times.postprocess_nms_ms = postprocess_profile.nms_core_device_ms;
-    local_times.postprocess_gather_ms = postprocess_profile.selected_gather_device_ms;
-    local_times.postprocess_compact_ms = postprocess_profile.compact_device_ms;
-    local_times.postprocess_residual_ms = postprocess_profile.timing_residual_ms;
-    local_times.output_d2h_ms = postprocess_profile.device_to_host_device_ms;
+    auto postprocess_stop = std::chrono::high_resolution_clock::now();
+    local_times.postprocess_ms = postprocess_profile.total_ms > 0.0 ?
+                                 postprocess_profile.total_ms :
+                                 elapsed_ms(postprocess_start, postprocess_stop);
+    local_times.output_d2h_ms = postprocess_profile.device_to_host_ms;
     local_times.output_d2h_bytes = postprocess_profile.device_to_host_bytes;
-    local_times.logical_output_bytes = postprocess_profile.logical_output_bytes;
-    local_times.host_parse_ms = postprocess_profile.host_parse_ms;
 
-    local_times.accelerator_compute_ms = local_times.preprocess_ms +
-                                         local_times.inference_ms +
-                                         local_times.postprocess_ms;
-    local_times.end_to_end_ms = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - total_begin).count();
-    const double measured_device_ms = local_times.input_h2d_ms +
-        local_times.accelerator_compute_ms + local_times.output_d2h_ms;
-    local_times.host_overhead_ms = std::max(
-        0.0, local_times.end_to_end_ms - measured_device_ms -
-                 local_times.host_parse_ms);
+    // End-to-end compute time follows the printed stage summary.
+    double compute_ms = local_times.preprocess_ms +
+                        local_times.inference_ms +
+                        local_times.postprocess_ms;
+    local_times.end_to_end_ms = compute_ms > 0.0 ? compute_ms : 0.0;
 
     if (times != nullptr) {
         *times = local_times;
     }
     return true;
+}
+
+/// Borrow the completed original-size RGB buffer until the next run or reset.
+const unsigned char* YoloV8Pipeline::rgbHostBuffer() const {
+    return initialized_ && fused_engine_ ? fused_engine_->rgbHostBuffer() : nullptr;
+}
+/// Return the byte count of the valid borrowed RGB Host buffer.
+size_t YoloV8Pipeline::rgbHostBytes() const {
+    return initialized_ && fused_engine_ ? fused_engine_->rgbHostBytes() : 0;
 }

@@ -1,0 +1,7 @@
+{
+    global:
+        rppModuleLoadData;
+        rppModuleLoadDataEx;
+        aeosModuleInterceptEnabled;
+    local: *;
+};

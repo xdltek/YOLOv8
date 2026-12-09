@@ -63,6 +63,7 @@ public:
         active_ = perf_trace_start(prefix, enabled, output_dir.c_str());
     }
 
+    /// Stop and release the optional Host trace session.
     ~PerfTraceSession()
     {
         if (active_) {
@@ -108,6 +109,7 @@ public:
         perf_trace_begin(name_, category_);
     }
 
+    /// End this timed Host scope and submit its trace record.
     ~PerfScope()
     {
         perf_trace_end(name_, category_);

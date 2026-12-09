@@ -1,0 +1,323 @@
+{
+  "upstream": "rpp_tool_chain/rppnms",
+  "commit": "bccf58e03e34f62e387e39ac3e23c7d014f3d431",
+  "migration": "Local source snapshot, no external checkout required at build. Namespace/API/mangled export version/module name/kernel entry registration isolated. Assembly instruction files unchanged.",
+  "files": [
+    {
+      "upstream": "include/geometry_compiler.h",
+      "local": "include/geometry_compiler.h",
+      "upstream_sha256": "840ce3c62eb701056e7d58f3fd67a61e29c47443b734b99e939436f76ef02e05",
+      "local_sha256": "53ec38dd87953a42ba27b51887b0a257e12a20a1e46e3217015bbfdda5535a8d"
+    },
+    {
+      "upstream": "include/rpp_nms_opt.h",
+      "local": "include/yolov8_rpp_nms.h",
+      "upstream_sha256": "e790dd55af60dd9dd7be06e727aa877034605fbb3a0099e28fc39b6f61d56998",
+      "local_sha256": "e2678ccfea2718c9d7034fd3a0aac97700b0e70f6859893781d3f47a3273c6fa"
+    },
+    {
+      "upstream": "include/u16_backend.h",
+      "local": "include/u16_backend.h",
+      "upstream_sha256": "7923275c1b17cda25ec2400ed0a4299e8040bd21e41519249c0c8da16226b5a2",
+      "local_sha256": "0b6e81d5d032d190b8d2f2dd95ca18e5cffa9ca7093a8bc52d19e68747620d8e"
+    },
+    {
+      "upstream": "include/u16_internal.h",
+      "local": "include/u16_internal.h",
+      "upstream_sha256": "5a3f906e73f43537c01a5740d602634ded3831f3c7c880ce364644ab969b330f",
+      "local_sha256": "6baccdcdf0574f4a64c8d560743f24e45ddd8b56c2db40bdec7aba2d76446942"
+    },
+    {
+      "upstream": "include/u32_backend.h",
+      "local": "include/u32_backend.h",
+      "upstream_sha256": "029fa8c03dd2bf035c1997310260fe24d3fab5e380f27eb6f7d319ec838d88b7",
+      "local_sha256": "bb1eaf2395e2735f6384dee92124eea3c561434f6e443e6885450bc34df24a5b"
+    },
+    {
+      "upstream": "include/u32_internal.h",
+      "local": "include/u32_internal.h",
+      "upstream_sha256": "3b771d55b3f9977e966df5b6dfe7a8414dc8ce839fedc5f6658c6cced22fd2a2",
+      "local_sha256": "73b6f75da99e865a92bd9fc19ae26ce809eeff82ad7c6d11c29e8152b28cfa11"
+    },
+    {
+      "upstream": "include/geometry_profiles.inc",
+      "local": "include/geometry_profiles.inc",
+      "upstream_sha256": "a34f404b58c8913d0374d48bc3ca443f1ef777a2af5c4fb21999b64dafd82196",
+      "local_sha256": "a34f404b58c8913d0374d48bc3ca443f1ef777a2af5c4fb21999b64dafd82196"
+    },
+    {
+      "upstream": "src/geometry_compiler.cpp",
+      "local": "src/geometry_compiler.cpp",
+      "upstream_sha256": "b60401a2a53a323934fe5b5be854578470f969030057f2fa2fc26ed55197a222",
+      "local_sha256": "6349bfd0e36b5f8936ec3fde09293b33e13488e1651eba605a877d953be324d5"
+    },
+    {
+      "upstream": "src/nms.cpp",
+      "local": "src/nms.cpp",
+      "upstream_sha256": "58a68ee5aa293a51fdbbe2d15a20e293c1b06aac25095fc7f5c7f0f4f5dcdd53",
+      "local_sha256": "093de70c952cb078469c4563c63e29a2ed07d1efb342cf9891b4aabd5df33254"
+    },
+    {
+      "upstream": "src/u16/backend.cpp",
+      "local": "src/u16/backend.cpp",
+      "upstream_sha256": "dea6a7dd09c6636a2de26e94ada0737f8e6bc2665965970bee3e61da19d88907",
+      "local_sha256": "0ab6211829dd752dbc88542cf6d3ee86f8fc9d48717f92cccaf6b4ef402df2de"
+    },
+    {
+      "upstream": "src/u16/graph.cpp",
+      "local": "src/u16/graph.cpp",
+      "upstream_sha256": "07f33e687c9c1f3ec710d70fc1dc96157b9dd087c554c2c8a0d1a10929856e89",
+      "local_sha256": "5f6fd2cf7891b5cc05847bd86177532e39954c27ff40b0ef1efaf31e4119195a"
+    },
+    {
+      "upstream": "src/u16/kernel_launchers.cpp",
+      "local": "src/u16/kernel_launchers.cpp",
+      "upstream_sha256": "a84a788443f539c51f6e7aac0785a9bdcde2ca862f8f93e498c31fb06f9546a3",
+      "local_sha256": "1f71d1dc3e239bd79b3d22a114d4594f5a82f6894973a7b49355be575b10fad4"
+    },
+    {
+      "upstream": "src/u16/plan.cpp",
+      "local": "src/u16/plan.cpp",
+      "upstream_sha256": "b1a47af491b8253a70a03a3359d77b1186d30fc68c6774a105f7f2e5c8ce876b",
+      "local_sha256": "09c5b57bd6c3985d75a711f0b0aa9bc8790ec0efc210c9af43c02b12cac51cd8"
+    },
+    {
+      "upstream": "src/u16/workspace.cpp",
+      "local": "src/u16/workspace.cpp",
+      "upstream_sha256": "d29f71d046676187bcec8c133f6bf4a2738ff5763a39fe3c046cdac3b516c7ea",
+      "local_sha256": "3560c0eda0e006b6772d3523032f87010cee8be6eabec296d6b2db43f7120e59"
+    },
+    {
+      "upstream": "src/u32/backend.cpp",
+      "local": "src/u32/backend.cpp",
+      "upstream_sha256": "15d6e1494782457f5be81277bc89e1a4ae903db4505a2bef0879ade843e86b19",
+      "local_sha256": "e96cd532c4ce3300cee764cf7b2ce25a8e9c4c67ac8852166be3d4585842ce34"
+    },
+    {
+      "upstream": "src/u32/graph.cpp",
+      "local": "src/u32/graph.cpp",
+      "upstream_sha256": "a6cd56dc3ee4d3b38d2ec6c58640131eec7b729927fd1481d4c252f11b403fec",
+      "local_sha256": "64f061e33942189071f971b1c53311741aa4aec556232646f4368eb95c61aa70"
+    },
+    {
+      "upstream": "src/u32/kernel_launchers.cpp",
+      "local": "src/u32/kernel_launchers.cpp",
+      "upstream_sha256": "6fef74c88ab55b815e2d4887624d6b329bdd84c99ac9354c2c2c294b0bc8b10b",
+      "local_sha256": "c74d476aed6005506ac47445e4abb9ac7cb184cdc4cfab9787beaa10627b18f1"
+    },
+    {
+      "upstream": "src/u32/plan.cpp",
+      "local": "src/u32/plan.cpp",
+      "upstream_sha256": "e0c80ac32359f3631ab2d08789e558ed047a7b8443841615e150a40d56020c8c",
+      "local_sha256": "adbe10cf45aeac38cf347901216094499fab014bbbf31adf5595c4a238ff100c"
+    },
+    {
+      "upstream": "src/u32/workspace.cpp",
+      "local": "src/u32/workspace.cpp",
+      "upstream_sha256": "5c8e13ea5f99f49007c7cafacd4b0d122466714a24fe6643289e26b22d2a0d97",
+      "local_sha256": "a9458e7f48efe9fe02f12bdfb0b725e6db958c1ba16f1d267512d41b5f99a9c2"
+    },
+    {
+      "upstream": "common/kernel_utils.cpp",
+      "local": "common/kernel_utils.cpp",
+      "upstream_sha256": "94e3f693db1acc9d99c927ed5d8f408533682fc9b3979040e4e82148103bb258",
+      "local_sha256": "4d1356c18965376b77843693df7bb7bff3c9c5c81542e656c0d4c3ca7a571973"
+    },
+    {
+      "upstream": "common/kernel_utils.h",
+      "local": "common/kernel_utils.h",
+      "upstream_sha256": "a48905d9efece60b62615d037a6e44f7e0c28be3f3ea292e41e1d1a87285656c",
+      "local_sha256": "d6d233f40078fdc2f7212e097049b6d2055ea28e66588ea6a4ddc1e8a3caa9e2"
+    },
+    {
+      "upstream": "kernel/common/nms_bitonic_post_iou_score_suppress_u8.s",
+      "local": "kernel/common/nms_bitonic_post_iou_score_suppress_u8.s",
+      "upstream_sha256": "310b3aec89b54c5594780ee01473a8a86554dc00c2c19377717584e27a2ab2a5",
+      "local_sha256": "310b3aec89b54c5594780ee01473a8a86554dc00c2c19377717584e27a2ab2a5",
+      "upstream_instruction_sha256": "f2812f59c36e66e26c9e1fea34fcdba1ea109aa9e57fe0403b8854bf6fb1a1de"
+    },
+    {
+      "upstream": "kernel/common/nms_bitonic_pre_count.s",
+      "local": "kernel/common/nms_bitonic_pre_count.s",
+      "upstream_sha256": "8015a6f854c8c12658a78525c1da0bad1de7766d5b4d19df728e2f7a04734c57",
+      "local_sha256": "8015a6f854c8c12658a78525c1da0bad1de7766d5b4d19df728e2f7a04734c57",
+      "upstream_instruction_sha256": "19415838ff27256be2fc1f5b55c136b03594d1c029a478aa32f1f2f839c9f52d"
+    },
+    {
+      "upstream": "kernel/common/nms_bitonic_sort.s",
+      "local": "kernel/common/nms_bitonic_sort.s",
+      "upstream_sha256": "2e96683f05559fba96fe94fd224696485123db13b525056a7929a45b1559424f",
+      "local_sha256": "2e96683f05559fba96fe94fd224696485123db13b525056a7929a45b1559424f",
+      "upstream_instruction_sha256": "8c8649034fb7f1c58b53d4327f7a8bf1c2440708aaa9028ae6b4ae649991c47d"
+    },
+    {
+      "upstream": "kernel/common/nms_bucket_identify.s",
+      "local": "kernel/common/nms_bucket_identify.s",
+      "upstream_sha256": "20fa7a582cbe872298de0ec5e01e20420a29957f5ef76eb1e527defa0baa0e3f",
+      "local_sha256": "20fa7a582cbe872298de0ec5e01e20420a29957f5ef76eb1e527defa0baa0e3f",
+      "upstream_instruction_sha256": "c137b8819466c84ce869749e562a75b660dff284bd1bbf29d681d5b859ed771b"
+    },
+    {
+      "upstream": "kernel/common/nms_count_scores.s",
+      "local": "kernel/common/nms_count_scores.s",
+      "upstream_sha256": "d50367d9a49618967b2dd1be45ff0591554880738747083dc5523875e0bcd8e4",
+      "local_sha256": "d50367d9a49618967b2dd1be45ff0591554880738747083dc5523875e0bcd8e4",
+      "upstream_instruction_sha256": "943668743f410bbe4907d258c4dcc19a47a6a015350ea057871391465108422d"
+    },
+    {
+      "upstream": "kernel/common/nms_input_padding.s",
+      "local": "kernel/common/nms_input_padding.s",
+      "upstream_sha256": "c3584f0475e297bd58aca29f3cdd471c4a2bf90dd89ec0a35c63645858e01559",
+      "local_sha256": "c3584f0475e297bd58aca29f3cdd471c4a2bf90dd89ec0a35c63645858e01559",
+      "upstream_instruction_sha256": "87ecc432934d27653f2633c5d58cf6cc4c7a388c53f0cfe906ff93b1ad6d06fd"
+    },
+    {
+      "upstream": "kernel/common/nms_input_padding_tail.s",
+      "local": "kernel/common/nms_input_padding_tail.s",
+      "upstream_sha256": "bb52be4196126387c80da133df670485f356420d1e8c7cb01f97d52b8b7c1ff1",
+      "local_sha256": "bb52be4196126387c80da133df670485f356420d1e8c7cb01f97d52b8b7c1ff1",
+      "upstream_instruction_sha256": "041e69736714f5e421636451d52946f3cecfc62120ce103ccef5c6d3d8238169"
+    },
+    {
+      "upstream": "kernel/common/opt_vector_cvt_32_16.s",
+      "local": "kernel/common/opt_vector_cvt_32_16.s",
+      "upstream_sha256": "a3daf530d42c34ef68ed8dfc581241cb26f48059b9296e190af3257dd8a54341",
+      "local_sha256": "068b9b0d4cc782539ce4efa67bb309182da9ca4aee3b66ad86eb3ff13fc28cdc",
+      "upstream_instruction_sha256": "f9d2ad99d64728dbe6dd2a3ac8235925668b54c4d2c959cb19fb2cd530f67d5b"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_bitonic_box_scores_gather.s",
+      "local": "kernel/u16/nms_u16_bitonic_box_scores_gather.s",
+      "upstream_sha256": "6f37de1085ba563ca6f19b35db5d6ba00e07a2f713b867407e6e7d57aa2d26d8",
+      "local_sha256": "6f37de1085ba563ca6f19b35db5d6ba00e07a2f713b867407e6e7d57aa2d26d8",
+      "upstream_instruction_sha256": "6564162226e2598336966d9c51c6d2f95f321a631b5e61e1f8e57b847375e172"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_bitonic_finalize.s",
+      "local": "kernel/u16/nms_u16_bitonic_finalize.s",
+      "upstream_sha256": "4c30a63fd70c215236e606b58df4870b6ea2a8ebb07d9240280627111a962280",
+      "local_sha256": "4c30a63fd70c215236e606b58df4870b6ea2a8ebb07d9240280627111a962280",
+      "upstream_instruction_sha256": "ca5bc2f14473d544e0ee6b45ebc59a877d7018b6057acbe1701cb087e93bc1b3"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_bitonic_post_iou_score_suppress.s",
+      "local": "kernel/u16/nms_u16_bitonic_post_iou_score_suppress.s",
+      "upstream_sha256": "ebbc13a3ef689ce8e97b74e50bcd6e9a9b1ad28e44883f00aa8e68e99b589c97",
+      "local_sha256": "ebbc13a3ef689ce8e97b74e50bcd6e9a9b1ad28e44883f00aa8e68e99b589c97",
+      "upstream_instruction_sha256": "b3efc62e1d9c73a5313af0d1b26533e83a1652955cbb99fa5fa18b3f5933b1c6"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_bitonic_pre_iou_box_gather.s",
+      "local": "kernel/u16/nms_u16_bitonic_pre_iou_box_gather.s",
+      "upstream_sha256": "656554d558ec4d7383b320c4eca9a71d29775df774d5870143e77402c65e82c2",
+      "local_sha256": "656554d558ec4d7383b320c4eca9a71d29775df774d5870143e77402c65e82c2",
+      "upstream_instruction_sha256": "51cf10ff5c116d2fba408d2f47f79d996ba89986743150dfbff0f98bd781b602"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_bitonic_selected_box_gather.s",
+      "local": "kernel/u16/nms_u16_bitonic_selected_box_gather.s",
+      "upstream_sha256": "e75eff02756d35c8d1b7aa6454a2bc88b0f9b93fac263a553019af278e52e8dd",
+      "local_sha256": "e75eff02756d35c8d1b7aa6454a2bc88b0f9b93fac263a553019af278e52e8dd",
+      "upstream_instruction_sha256": "9a6ebbd2dd5df985e33a859791d55e3d2679956e13bf37d0097fcf46c30b4264"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_bucket_top1_score_index.s",
+      "local": "kernel/u16/nms_u16_bucket_top1_score_index.s",
+      "upstream_sha256": "6ed2f95cdd50ad59aed0a92fa38567d3203498bf272fe5efdf83a3a6d7f9c7f1",
+      "local_sha256": "6ed2f95cdd50ad59aed0a92fa38567d3203498bf272fe5efdf83a3a6d7f9c7f1",
+      "upstream_instruction_sha256": "dcaa9a8bc8e6b1661d32c56509f9494b646e46afdd52c20d3490790b216dd6f6"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_iou_class_agnostic.s",
+      "local": "kernel/u16/nms_u16_iou_class_agnostic.s",
+      "upstream_sha256": "ce6b71839ddba7df5e2bcfc573cd9dcc2ab1638f3cb9ba2cff0f2b9d2f27bd35",
+      "local_sha256": "ce6b71839ddba7df5e2bcfc573cd9dcc2ab1638f3cb9ba2cff0f2b9d2f27bd35",
+      "upstream_instruction_sha256": "c5c7cec44671b41f845998afc918d1785e6c874d655dfb068866252a04171689"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_iou_class_agnostic_u8.s",
+      "local": "kernel/u16/nms_u16_iou_class_agnostic_u8.s",
+      "upstream_sha256": "4128e5df0d7212e8e3eef21b169c27f3722c5a719bbfc361c1778b52164fc488",
+      "local_sha256": "4128e5df0d7212e8e3eef21b169c27f3722c5a719bbfc361c1778b52164fc488",
+      "upstream_instruction_sha256": "f96f5a9ff4a26d4a5f8bcd09a8883ba1563f8885ae6f4b83a5bdb12a494d0773"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_iou_class_aware.s",
+      "local": "kernel/u16/nms_u16_iou_class_aware.s",
+      "upstream_sha256": "7956ccea7003ddf7c3d28bfd9cb7d6c18c059c189ddbbddd03edcaae48252e22",
+      "local_sha256": "7956ccea7003ddf7c3d28bfd9cb7d6c18c059c189ddbbddd03edcaae48252e22",
+      "upstream_instruction_sha256": "589c412421b1fc16eaf4b5ac174e1918fa1395ab761ce938fef13129d6d7a5ca"
+    },
+    {
+      "upstream": "kernel/u16/nms_u16_iou_class_aware_u8.s",
+      "local": "kernel/u16/nms_u16_iou_class_aware_u8.s",
+      "upstream_sha256": "bc72cad7846b019c875b343b3b892675c74eb38b40ba8e421cc356b8a383ff50",
+      "local_sha256": "bc72cad7846b019c875b343b3b892675c74eb38b40ba8e421cc356b8a383ff50",
+      "upstream_instruction_sha256": "5ab6352db9469844457ccdc56bcd38d5d828651b8bec8db064c7cd92a8617f20"
+    },
+    {
+      "upstream": "kernel/u32/nms_u32_bitonic_box_scores_gather.s",
+      "local": "kernel/u32/nms_u32_bitonic_box_scores_gather.s",
+      "upstream_sha256": "9ccdd3ef8c4ce6c686294bc137ab080358a86c7e2a5cafbe127cefa04e635b15",
+      "local_sha256": "9ccdd3ef8c4ce6c686294bc137ab080358a86c7e2a5cafbe127cefa04e635b15",
+      "upstream_instruction_sha256": "5a04eaf9fad451f20155043ed44a78e12730ac8e9b1eec525f73866b5bd2bef2"
+    },
+    {
+      "upstream": "kernel/u32/nms_u32_bitonic_finalize.s",
+      "local": "kernel/u32/nms_u32_bitonic_finalize.s",
+      "upstream_sha256": "360d9a769c880cf4c8fc732bbabd786470e8054c5bb3494255612763b7a6f528",
+      "local_sha256": "360d9a769c880cf4c8fc732bbabd786470e8054c5bb3494255612763b7a6f528",
+      "upstream_instruction_sha256": "3deaf712133dd1f22fcddfa1c00576b9ba45986254137369529538a1ec1cf2f6"
+    },
+    {
+      "upstream": "kernel/u32/nms_u32_bitonic_pre_iou_box_gather.s",
+      "local": "kernel/u32/nms_u32_bitonic_pre_iou_box_gather.s",
+      "upstream_sha256": "9b2e3fcc54971c657129c9013756a495f0ec5c0c60b6f066cf641d995ccba068",
+      "local_sha256": "9b2e3fcc54971c657129c9013756a495f0ec5c0c60b6f066cf641d995ccba068",
+      "upstream_instruction_sha256": "267bd5c41abc43187cade3d753392f5376ebc84d23c015e7103bdcac59b5e70b"
+    },
+    {
+      "upstream": "kernel/u32/nms_u32_bitonic_selected_box_gather.s",
+      "local": "kernel/u32/nms_u32_bitonic_selected_box_gather.s",
+      "upstream_sha256": "b5644b54a95c6768423fc1444ded915a672f96709bf3c23a9d395b8b2ebe40b3",
+      "local_sha256": "b5644b54a95c6768423fc1444ded915a672f96709bf3c23a9d395b8b2ebe40b3",
+      "upstream_instruction_sha256": "4adf0ae5d41e9e3a1a940a9dcdcedfd8153c0c39e842fa9366b0386cbc2054ec"
+    },
+    {
+      "upstream": "kernel/u32/nms_u32_bucket_top1_box_gather.s",
+      "local": "kernel/u32/nms_u32_bucket_top1_box_gather.s",
+      "upstream_sha256": "5db0cbf10fa53d0a24825d520a79211770b4d09c540489298b566216ad8ccfd2",
+      "local_sha256": "5db0cbf10fa53d0a24825d520a79211770b4d09c540489298b566216ad8ccfd2",
+      "upstream_instruction_sha256": "5554291fa638df9fc00f0e46a704214cdee5b4bbf9dce8ae783fd09fcf7d8dda"
+    },
+    {
+      "upstream": "kernel/u32/nms_u32_bucket_top1_score_index.s",
+      "local": "kernel/u32/nms_u32_bucket_top1_score_index.s",
+      "upstream_sha256": "ae337683d9215e1a633000555656d4b38b3294fa199f00f4559b27c5c0b9c6f3",
+      "local_sha256": "ae337683d9215e1a633000555656d4b38b3294fa199f00f4559b27c5c0b9c6f3",
+      "upstream_instruction_sha256": "cd332250d7acaec44208d2b034df09c46c168f43fb17a3c0ffe4eb1001f264c1"
+    },
+    {
+      "upstream": "kernel/u32/nms_u32_iou_class_agnostic_u8.s",
+      "local": "kernel/u32/nms_u32_iou_class_agnostic_u8.s",
+      "upstream_sha256": "e4c76d5400076e315d263f0afeb55a2ba77f1cc3c30ce7acf53a5cffb9e160cf",
+      "local_sha256": "e4c76d5400076e315d263f0afeb55a2ba77f1cc3c30ce7acf53a5cffb9e160cf",
+      "upstream_instruction_sha256": "da33514472c7f448072bf8cdbd97d56873ba643c3293f9157247f160f513acd1"
+    },
+    {
+      "upstream": "kernel/u32/nms_u32_iou_class_aware_u8.s",
+      "local": "kernel/u32/nms_u32_iou_class_aware_u8.s",
+      "upstream_sha256": "6362d15c1db6717bfc06ed3fade52712c3681391cd209e8c61b0f56f67365020",
+      "local_sha256": "6362d15c1db6717bfc06ed3fade52712c3681391cd209e8c61b0f56f67365020",
+      "upstream_instruction_sha256": "8dbd24aa3dcd82f2faaab3dbdcb1f31bb4c84a90f8633588d89d0302c86bc4e0"
+    }
+  ],
+  "naming": {
+    "namespace": "yolov8_rpp_nms",
+    "library": "libyolov8_rpp_nms.so",
+    "module": "yolov8_rpp_nms_kernel.o",
+    "kernel_prefix": "yolov8_rpp_",
+    "export_version": "YOLOV8_RPP_NMS_1.0"
+  },
+  "local_changes": "Optional output completion event recorded before existing stream synchronization, for stage timing; original outputs(stream) ABI retained. No algorithm or assembly changes."
+}

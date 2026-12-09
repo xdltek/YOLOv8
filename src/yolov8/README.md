@@ -4,70 +4,33 @@
 
 Language switch: click [English](#english) or [中文](#chinese) to jump to the corresponding section.
 
-This module contains the reusable YOLOv8 application layer.
-
 ## Responsibilities
 
-- Define detection, letterbox, configuration, and timing data structures.
-- Provide the COCO 80-class label table.
-- Compose preprocessing, inference, and postprocessing through `YoloV8Pipeline`.
-- Draw detections and save rendered images.
-- Keep YOLOv8 output assumptions outside the generic OpenRT inference wrapper.
+Compose modules, validate model geometry/options, restore coordinates and expose results; keep drawing/file I/O outside measured loops.
 
 ## Main API
 
-- `YoloV8Pipeline::init()`
-  Initializes OpenRT inference and YOLOv8 postprocessing with validated runtime configuration.
-- `YoloV8Pipeline::runRgb()`
-  Runs one RGB/BGR image through the full pipeline.
-- `YoloV8Pipeline::runI420()`
-  Runs one packed I420 frame through the full pipeline.
-- `YoloV8Pipeline::runtimeConfig()`
-  Returns the validated runtime configuration derived from defaults and model metadata.
-- `draw_detections()`
-  Draws detection boxes on an OpenCV image.
+`YoloV8Pipeline::init/runRgb/runI420/runtimeConfig/rgbHostBuffer/rgbHostBytes`; `yolov8_nv12::Pipeline` for full-size NV12 inputs; visualization helpers.
 
 ## Default Configuration
 
-`YoloV8Config` defaults are used by the demos unless the source code is changed:
-
-| Field | Default |
-|---|---|
-| `input_width` | `640` |
-| `input_height` | `640` |
-| `score_threshold` | `0.25` |
-| `nms_threshold` | `0.45` |
-| `agnostic` | `true` |
-| `class_count` | `80` |
-
-The actual input size and output dimensions are updated from `RppInferEngine` after model initialization.
+General API defaults Separate/FusedKernel; CLI explicitly chooses FusedNetwork/RppNetwork. General score.25, IoU.45, agnostic true, topk512, opt-off. NV12 defaults class-aware, balanced NMS and max300; actual model dimensions derive from ONNX.
 
 ## Input And Output Contract
 
-- RGB path accepts an OpenCV BGR/RGB host image. Non-contiguous images are cloned before preprocessing.
-- YUV path accepts one packed I420 frame in `Y`, `U`, `V` order. Width and height must be positive even values.
-- Detections are returned as `std::vector<Detection>` with source-image coordinates restored from `LetterboxInfo`.
-- Class names are provided by the caller; demos use `coco80_class_labels()`.
+OpenCV images are BGR Host buffers; packed I420 carries visible and storage sizes. General RGB buffers are borrowed until the next run/reinit/destruction. NV12 accepts Host-visible plane spans and returns owning result buffers. Detection coordinates map to the visible source image.
 
 ## Timing Contract
 
-`YoloV8StageTimes` reports H2D and D2H separately. `end_to_end_ms` is the sum of the printed `Preprocess`, `Inference`, and `Postprocess` stages and is used for FPS.
+General CLI measures the complete pipeline call with file reads/build/warmup/output excluded. NV12 stage events separate boundary transfers from fused preprocessing/model and external NMS. Multi-channel FPS uses the shared measurement window.
 
 ## Call Flow
 
-```text
-Demo CLI
-  -> YoloV8Pipeline::init()
-  -> YoloV8Pipeline::runRgb() or runI420()
-  -> RppYoloPreprocessor
-  -> RppInferEngine
-  -> YoloV8Postprocessor
-  -> draw_detections() / save_detection_image()
-```
+Workload CLI → common entry → pipeline → RPP modules → compact results → optional render/write. [Shared CLI](../../demos/common/README.md).
 
 ## Module Boundary
 
-This layer may know about YOLOv8 output assumptions, COCO labels, visualization text, and pipeline timing. It should not own low-level OpenRT binding allocation, RPP preprocessing kernels, or RT_NMS engine construction details; those stay under `rpp/`.
+Do not move camera capture, dataset evaluation or SDK internals into this application composition layer. Verification commands are documented in [module regression](../../tools/validation/regression/README.md).
 
 ---
 
@@ -77,67 +40,25 @@ This layer may know about YOLOv8 output assumptions, COCO labels, visualization 
 
 语言切换：点击 [English](#english) 或 [中文](#chinese) 跳转到对应语言章节。
 
-本模块包含可复用的 YOLOv8 应用层。
+`YoloV8Pipeline` 组合 RPP 前处理、模型与后处理，输出 `std::vector<Detection>`；坐标已经按 stretch 或 letterbox 还原到原图。
 
-## 模块职责
+## 初始化与默认值
 
-- 定义检测结果、letterbox、配置和计时数据结构。
-- 提供 COCO 80 类 label 表。
-- 通过 `YoloV8Pipeline` 组合前处理、推理和后处理。
-- 绘制检测框并保存结果图片。
-- 将 YOLOv8 输出假设保留在通用 OpenRT 推理封装之外。
+`init(const YoloV8PipelineOptions&, const std::vector<std::string>& class_names)` 校验执行模式并初始化。C++ options 默认 `ExecutionMode::Separate`、`PreprocessBackend::FusedKernel`；统一 Demo 显式改为 FusedNetwork/RppNetwork。配置默认 score=0.25、IoU=0.45、class-agnostic=true、Top-K=512，模型元数据决定实际输入尺寸和类别数。
 
-## 主要 API
+融合模式要求 network 前处理、`inference_count=1`。`onnx_opt` 默认为false，可独立启用；`yolo_nms` 默认为Classic；`rgb_host_output` 默认为Disabled。
 
-- `YoloV8Pipeline::init()`
-  使用校验后的运行配置初始化 OpenRT 推理和 YOLOv8 后处理。
-- `YoloV8Pipeline::runRgb()`
-  执行一张 RGB/BGR 图片的完整 pipeline。
-- `YoloV8Pipeline::runI420()`
-  执行一帧 packed I420 数据的完整 pipeline。
-- `YoloV8Pipeline::runtimeConfig()`
-  返回由默认值和模型元数据共同确定的运行配置。
-- `draw_detections()`
-  在 OpenCV 图片上绘制检测框。
+## 帧接口与所有权
 
-## 默认配置
+- `runRgb(image, detections, times)` 接受 OpenCV BGR Host 图像；非连续输入在运行前复制。
+- `runI420(data, bytes, width, height, detections, times, storage_width=0, storage_height=0)` 接受 Y/U/V 连续存储；0表示使用有效尺寸，存储尺寸须满足平面布局约束。
+- `runtimeConfig()` 返回初始化后校验的模型配置。
+- `rgbHostBuffer()` / `rgbHostBytes()` 在 I420 early/after 成功执行后提供原尺寸 RGB CHW UINT8。指针由 Pipeline 持有，下一次执行、init 或销毁可覆盖/释放；需跨帧保留时自行复制。
 
-demo 默认使用 `YoloV8Config` 中的配置，除非源码中显式修改：
+每个线程使用独立 Pipeline，借用缓冲区在所属 worker 中读取，不跨线程共享可写实例。可视化由 `draw_detections()` 等工具完成。
 
-| 字段 | 默认值 |
-|---|---|
-| `input_width` | `640` |
-| `input_height` | `640` |
-| `score_threshold` | `0.25` |
-| `nms_threshold` | `0.45` |
-| `agnostic` | `true` |
-| `class_count` | `80` |
+## 计时
 
-模型初始化后，实际输入尺寸和输出维度会由 `RppInferEngine` 更新。
+`YoloV8StageTimes` 提供阶段字段及 H2D/D2H 字节数。融合执行通过 `fused_execution` 和 `fused_graph_ms` 表示整个输入输出区间，不对各阶段强行拆分；`rgb_d2h_bytes` 已包含在 `output_d2h_bytes` 中，不能重复累加。
 
-## 输入输出约束
-
-- RGB 路径接收 OpenCV BGR/RGB host image；非连续图像会在前处理前 clone。
-- YUV 路径接收标准 I420 packed buffer，顺序为 `Y`、`U`、`V`，宽高必须为正偶数。
-- 输出为 `std::vector<Detection>`，检测框坐标已根据 `LetterboxInfo` 恢复到原图坐标。
-- 类别名称由调用方传入，demo 默认使用 `coco80_class_labels()`。
-
-## 计时约束
-
-`YoloV8StageTimes` 单独上报 H2D 和 D2H。`end_to_end_ms` 为打印的 `Preprocess`、`Inference` 和 `Postprocess` 三个阶段之和，并用于计算 FPS。
-
-## 调用流程
-
-```text
-Demo CLI
-  -> YoloV8Pipeline::init()
-  -> YoloV8Pipeline::runRgb() 或 runI420()
-  -> RppYoloPreprocessor
-  -> RppInferEngine
-  -> YoloV8Postprocessor
-  -> draw_detections() / save_detection_image()
-```
-
-## 模块边界
-
-本层可以包含 YOLOv8 输出假设、COCO 标签、可视化文本和 pipeline 计时逻辑。不应持有底层 OpenRT binding 分配、RPP 前处理 kernel 或 RT_NMS engine 构建细节；这些职责保留在 `rpp/` 模块中。
+统一 Demo 对 `runRgb/runI420` 外层使用 Host 时钟，CSV 为完整循环时间，保存结果不计入。多路总 FPS 使用同步测量窗口，不能简单相加逐路FPS。完整使用方式见[统一 Demo](../../demos/common/README.md)。

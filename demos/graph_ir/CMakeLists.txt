@@ -1,0 +1,33 @@
+cmake_minimum_required(VERSION 3.16.3)
+# Also supports a driver-only build, without configuring CUDA, OpenCV or RPPRT.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(yolov8_graph_ir_replay LANGUAGES CXX)
+    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+endif()
+find_path(YOLO_IR_DRIVER_INCLUDE rpp_drv_api.h HINTS /usr/local/rpp/include)
+find_library(YOLO_IR_DRIVER_LIBRARY urpp HINTS /usr/local/rpp/lib)
+if(NOT YOLO_IR_DRIVER_INCLUDE OR NOT YOLO_IR_DRIVER_LIBRARY)
+    message(FATAL_ERROR "RPP driver headers and liburpp are required")
+endif()
+add_executable(yolov8_graph_ir_demo main.cpp)
+target_include_directories(yolov8_graph_ir_demo SYSTEM PRIVATE "${YOLO_IR_DRIVER_INCLUDE}")
+target_link_libraries(yolov8_graph_ir_demo PRIVATE "${YOLO_IR_DRIVER_LIBRARY}")
+target_compile_options(yolov8_graph_ir_demo PRIVATE -Wall -Wextra)
+get_filename_component(YOLO_IR_DRIVER_LIB_DIR "${YOLO_IR_DRIVER_LIBRARY}" DIRECTORY)
+set_target_properties(yolov8_graph_ir_demo PROPERTIES
+    BUILD_RPATH "${YOLO_IR_DRIVER_LIB_DIR}"
+)
+
+# Optional tracing preserves a driver-only deployment when rpp_perf is absent.
+option(YOLO_IR_TRACE_SUPPORT "Enable replay trace when rpp_perf is available" ON)
+if(YOLO_IR_TRACE_SUPPORT)
+    find_path(YOLO_IR_PERF_INCLUDE rpp_perf.h HINTS /usr/local/rpp/include)
+    find_library(YOLO_IR_PERF_LIBRARY rpp_perf HINTS /usr/local/rpp/lib)
+    if(YOLO_IR_PERF_INCLUDE AND YOLO_IR_PERF_LIBRARY)
+        target_compile_definitions(yolov8_graph_ir_demo PRIVATE YOLO_IR_ENABLE_TRACE=1)
+        target_include_directories(yolov8_graph_ir_demo SYSTEM PRIVATE "${YOLO_IR_PERF_INCLUDE}")
+        target_link_libraries(yolov8_graph_ir_demo PRIVATE "${YOLO_IR_PERF_LIBRARY}")
+    endif()
+endif()

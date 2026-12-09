@@ -17,12 +17,14 @@ namespace demo_reporter
 {
 using Clock = std::chrono::steady_clock;
 
+/// Check whether colored console output is enabled for this process.
 inline bool color_enabled()
 {
     const char* setting = std::getenv("YOLO_COLOR");
     return setting == nullptr || std::string(setting) != "never";
 }
 
+/// Return the requested terminal color escape only when color output is enabled.
 inline const char* color(const char* code)
 {
     return color_enabled() ? code : "";
@@ -35,6 +37,7 @@ constexpr const char* kCyan = "\033[1;36m";
 constexpr const char* kGreen = "\033[1;32m";
 constexpr const char* kYellow = "\033[1;33m";
 
+/// Print one named stage latency using the common report layout.
 inline void print_stage(const std::string& state, const std::string& message)
 {
     const char* stage_color = state == "WARMUP" ? kYellow : kCyan;
@@ -42,6 +45,7 @@ inline void print_stage(const std::string& state, const std::string& message)
               << color(kReset) << " " << message << std::right << std::endl;
 }
 
+/// Print measured-frame progress for the current workload.
 inline void print_progress(int completed, int total, const Clock::time_point& start)
 {
     int interval = total <= 10 ? 1 : std::max(1, total / 10);
@@ -69,17 +73,26 @@ inline void print_progress(int completed, int total, const Clock::time_point& st
               << "  ETA " << eta_seconds << "s" << std::endl;
 }
 
+/// Print the completed workload latency/FPS and stage summary.
 inline void print_summary(const YoloV8StageTimes& times,
                           int loop_count,
                           size_t detection_count,
                           const std::string& output_path)
 {
+    if(times.fused_execution) {
+        std::cout<<std::fixed<<std::setprecision(3)
+                 <<"[FUSION] End-to-end: "<<times.end_to_end_ms<<" ms, "<<(times.end_to_end_ms>0?1000/times.end_to_end_ms:0)<<" FPS\n"
+                 <<"[FUSION] H2D + graph + D2H: "<<times.fused_graph_ms<<" ms; per-stage timings unavailable\n"
+                 <<"[FUSION] Input bytes: "<<times.input_h2d_bytes<<", result bytes: "<<times.output_d2h_bytes
+                 <<", detections: "<<detection_count<<", measured frames: "<<loop_count<<"\n"
+                 <<"[RESULT] "<<output_path<<std::endl;
+        return;
+    }
     double end_to_end_fps = times.end_to_end_ms > 0.0 ? 1000.0 / times.end_to_end_ms : 0.0;
     double inference_fps = times.inference_ms > 0.0 ? 1000.0 / times.inference_ms : 0.0;
     double total_ms = times.end_to_end_ms * static_cast<double>(loop_count);
     double input_kib = static_cast<double>(times.input_h2d_bytes) / 1024.0;
     double output_kib = static_cast<double>(times.output_d2h_bytes) / 1024.0;
-    double logical_output_kib = static_cast<double>(times.logical_output_bytes) / 1024.0;
 
     std::cout << std::fixed << std::setprecision(3) << color(kBlue)
               << "\n+------------------------------------------------------------------+\n"
@@ -101,18 +114,7 @@ inline void print_summary(const YoloV8StageTimes& times,
               << "  Preprocess               : " << times.preprocess_ms << " ms\n"
               << "  OpenRT inference         : " << times.inference_ms << " ms\n"
               << "  Postprocess              : " << times.postprocess_ms << " ms\n"
-              << "    Class filter/scan      : " << times.postprocess_filter_ms << " ms\n"
-              << "    DFL decode             : " << times.postprocess_decode_ms << " ms\n"
-              << "    Selected-row pack      : " << times.postprocess_pack_ms << " ms\n"
-              << "    Candidate compact      : " << times.postprocess_candidate_ms << " ms\n"
-              << "    opt_nms core           : " << times.postprocess_nms_ms << " ms\n"
-              << "    Selected-row gather    : " << times.postprocess_gather_ms << " ms\n"
-              << "    Restore/compact        : " << times.postprocess_compact_ms << " ms\n"
-              << "    Runtime/sync residual  : " << times.postprocess_residual_ms << " ms\n"
-              << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB fixed packet)\n"
-              << "  Host result parse        : " << times.host_parse_ms << " ms  (" << logical_output_kib << " KiB valid data)\n"
-              << "  Host/runtime overhead    : " << times.host_overhead_ms << " ms\n"
-              << "  Accelerator compute      : " << times.accelerator_compute_ms << " ms\n"
+              << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB)\n"
               << color(kBold) << "\n  RESULT\n" << color(kReset)
               << "  Visualization            : " << output_path << "\n"
               << color(kBlue) << "+------------------------------------------------------------------+\n" << color(kReset)

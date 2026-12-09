@@ -1,0 +1,8 @@
+YOLOV8_RPP_NMS_1.0 {
+    global:
+        _ZN14yolov8_rpp_nms3Nms*;
+        _ZNK14yolov8_rpp_nms3Nms*;
+        _ZNK14yolov8_rpp_nms10NmsOutputs*;
+        _ZN14yolov8_rpp_nms14compileNmsPlan*;
+    local: *;
+};

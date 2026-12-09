@@ -6,6 +6,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 CMAKE_GENERATOR_NAME="Unix Makefiles"
 
+# Print the supported build options and their defaults.
 show_help() {
     cat <<'EOF'
 Usage: scripts/build.sh [options]
@@ -13,10 +14,13 @@ Usage: scripts/build.sh [options]
 Options:
   -b, --build-dir DIR   Build directory. Default: build
       --perf            Enable YOLO_ENABLE_RPP_PERF.
+      --nv12            Include the NV12 demo and its verification targets.
+      --tests           Include all regression targets (also enables NV12).
   -h, --help            Show this help message.
 EOF
 }
 
+# Resolve relative user paths against the repository directory.
 resolve_repo_path() {
     local path="$1"
     if [[ "${path}" == /* ]]; then
@@ -26,72 +30,32 @@ resolve_repo_path() {
     fi
 }
 
-clean_build_outputs() {
-    if [[ "${build_dir}" == "/" || "${build_dir}" == "${ROOT_DIR}" ]]; then
-        echo "Refusing to clean unsafe build directory: ${build_dir}" >&2
-        exit 1
-    fi
-
-    if [[ ! -d "${build_dir}" ]]; then
-        return 0
-    fi
-
-    echo "Cleaning previous build outputs in ${build_dir}"
-    rm -rf "${build_dir}/CMakeCache.txt" \
-           "${build_dir}/CMakeFiles" \
-           "${build_dir}/CTestTestfile.cmake" \
-           "${build_dir}/Testing" \
-           "${build_dir}/Makefile" \
-           "${build_dir}/build.ninja" \
-           "${build_dir}/rules.ninja" \
-           "${build_dir}/.ninja_deps" \
-           "${build_dir}/.ninja_log" \
-           "${build_dir}/cmake_install.cmake" \
-           "${build_dir}/compile_commands.json" \
-           "${build_dir}/install_manifest.txt" \
-           "${build_dir}/rpp_nms_opt" \
-           "${build_dir}/bin" \
-           "${build_dir}/lib" \
-           "${build_dir}/assets" \
-           "${build_dir}/output" \
-           "${build_dir}/trace" \
-           "${build_dir}/logs"
-}
-
-ensure_compatible_build_dir() {
-    local cache_file="${build_dir}/CMakeCache.txt"
-    if [[ ! -f "${cache_file}" ]]; then
-        return 0
-    fi
-
-    local cached_generator
-    cached_generator="$(awk -F= '/^CMAKE_GENERATOR:INTERNAL=/{print $2}' "${cache_file}")"
-    if [[ -z "${cached_generator}" || "${cached_generator}" == "${CMAKE_GENERATOR_NAME}" ]]; then
-        return 0
-    fi
-
-    echo "Existing build directory uses CMake generator '${cached_generator}', recreating CMake cache for '${CMAKE_GENERATOR_NAME}'."
-    rm -rf "${build_dir}/CMakeCache.txt" \
-           "${build_dir}/CMakeFiles" \
-           "${build_dir}/build.ninja" \
-           "${build_dir}/rules.ninja" \
-           "${build_dir}/.ninja_deps" \
-           "${build_dir}/.ninja_log" \
-           "${build_dir}/cmake_install.cmake" \
-           "${build_dir}/Makefile"
-}
-
 build_dir="build"
 enable_perf="OFF"
+enable_nv12="OFF"
+enable_tests="OFF"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -b|--build-dir)
+            if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+                echo "Missing directory after $1" >&2
+                exit 1
+            fi
             build_dir="$2"
             shift 2
             ;;
         --perf)
             enable_perf="ON"
+            shift
+            ;;
+        --nv12)
+            enable_nv12="ON"
+            shift
+            ;;
+        --tests)
+            enable_tests="ON"
+            enable_nv12="ON"
             shift
             ;;
         -h|--help)
@@ -107,9 +71,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 build_dir="$(resolve_repo_path "${build_dir}")"
-clean_build_outputs
-ensure_compatible_build_dir
-cmake -S "${ROOT_DIR}" -B "${build_dir}" -G "${CMAKE_GENERATOR_NAME}" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DYOLO_ENABLE_RPP_PERF="${enable_perf}"
+# Incremental builds preserve outputs; CMake reports incompatible caches.
+if [[ "${build_dir}" == "/" || "${build_dir}" == "${ROOT_DIR}" ]]; then
+    echo "Refusing unsafe build directory: ${build_dir}" >&2
+    exit 1
+fi
+cmake -S "${ROOT_DIR}" -B "${build_dir}" -G "${CMAKE_GENERATOR_NAME}" -DCMAKE_BUILD_TYPE=Release \
+    -DYOLO_ENABLE_RPP_PERF="${enable_perf}" \
+    -DYOLO_BUILD_NV12="${enable_nv12}" \
+    -DYOLO_BUILD_PREPROCESS_TESTS="${enable_tests}" \
+    -DYOLO_BUILD_POSTPROCESS_TESTS="${enable_tests}" \
+    -DYOLO_BUILD_FUSION_TESTS="${enable_tests}"
 cmake --build "${build_dir}" -j"$(nproc)"

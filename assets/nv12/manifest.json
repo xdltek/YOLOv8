@@ -1,0 +1,104 @@
+{
+  "source_url": "https://raw.githubusercontent.com/ultralytics/ultralytics/v8.3.0/ultralytics/assets/bus.jpg",
+  "source_sha256": "c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63",
+  "source": "bus.jpg",
+  "opencv": "5.0.0",
+  "format": "NV12",
+  "matrix": "BT.601",
+  "range": "limited",
+  "scope": "Resized official sample; functional fixtures, not labelled mAP dataset",
+  "cases": [
+    {
+      "width": 1024,
+      "height": 768,
+      "y_stride": 1024,
+      "uv_stride": 1024,
+      "storage_height": 768,
+      "input": "bus_1024x768.nv12",
+      "image": "bus_1024x768.png",
+      "rgb_reference": "bus_1024x768.rgb.chw",
+      "model": "yolov8s_1024x768.onnx",
+      "model_width": 1024,
+      "model_height": 768,
+      "image_preparation": {
+        "gain": 0.7111111111111111,
+        "resized_width": 576,
+        "resized_height": 768,
+        "left": 224,
+        "top": 0,
+        "padding_value": 114
+      },
+      "bytes": 1179648,
+      "sha256": "d269a888e30a947f610ce8f1db265ef90d119fbaf0796140d00452a87b31a2fc"
+    },
+    {
+      "width": 1280,
+      "height": 1024,
+      "y_stride": 1280,
+      "uv_stride": 1280,
+      "storage_height": 1024,
+      "input": "bus_1280x1024.nv12",
+      "image": "bus_1280x1024.png",
+      "rgb_reference": "bus_1280x1024.rgb.chw",
+      "model": "yolov8s_1280x1024.onnx",
+      "model_width": 1280,
+      "model_height": 1024,
+      "image_preparation": {
+        "gain": 0.9481481481481482,
+        "resized_width": 768,
+        "resized_height": 1024,
+        "left": 256,
+        "top": 0,
+        "padding_value": 114
+      },
+      "bytes": 1966080,
+      "sha256": "b022bc56c9cda9da783eb49ada5d4ea372a7a3db684cb7493b7b24fc68058a5e"
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "y_stride": 1920,
+      "uv_stride": 1920,
+      "storage_height": 1080,
+      "input": "bus_1920x1080.nv12",
+      "image": "bus_1920x1080.png",
+      "rgb_reference": "bus_1920x1080.rgb.chw",
+      "model": "yolov8s_1920x1088.onnx",
+      "model_width": 1920,
+      "model_height": 1088,
+      "image_preparation": {
+        "gain": 1.0,
+        "resized_width": 810,
+        "resized_height": 1080,
+        "left": 555,
+        "top": 0,
+        "padding_value": 114
+      },
+      "bytes": 3110400,
+      "sha256": "8a2da527f528951b720f87e0f9d232799010066440170f6ed52177a757d2780d"
+    },
+    {
+      "width": 2560,
+      "height": 1440,
+      "y_stride": 2560,
+      "uv_stride": 2560,
+      "storage_height": 1440,
+      "input": "bus_2560x1440.nv12",
+      "image": "bus_2560x1440.png",
+      "rgb_reference": "bus_2560x1440.rgb.chw",
+      "model": "yolov8s_2560x1440.onnx",
+      "model_width": 2560,
+      "model_height": 1440,
+      "image_preparation": {
+        "gain": 1.3333333333333333,
+        "resized_width": 1080,
+        "resized_height": 1440,
+        "left": 740,
+        "top": 0,
+        "padding_value": 114
+      },
+      "bytes": 5529600,
+      "sha256": "ea91157c42701fddc10d5705be1f1e7d5f9e52572722d9f96ea5ff9ae073e010"
+    }
+  ]
+}

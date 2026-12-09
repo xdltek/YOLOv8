@@ -37,8 +37,10 @@ class SampleErrorRecorder : public infer1::IErrorRecorder
     using errorStack = std::vector<errorPair>;
 
     public:
+        /// Initialize the SDK error recorder with no stored errors or references.
         SampleErrorRecorder() = default;
 
+        /// Release the resources owned by this SampleErrorRecorder object.
         virtual ~SampleErrorRecorder() noexcept {}
 
         //! Return the number of stored errors.
@@ -105,6 +107,7 @@ class SampleErrorRecorder : public infer1::IErrorRecorder
         {
             return ++mRefCount;
         }
+        /// Release one error-recorder reference and return the remaining count.
         IErrorRecorder::RefCount decRefCount() noexcept final
         {
             return --mRefCount;
@@ -117,6 +120,7 @@ class SampleErrorRecorder : public infer1::IErrorRecorder
             return mErrorStack[index];
         }
 
+        /// Check that an error-record index refers to a stored entry.
         bool indexCheck(int32_t index) const noexcept
         {
             // By converting signed to unsigned, we only need a single check since

@@ -1,91 +1,64 @@
 <a id="english"></a>
 
-# RPP Postprocess Module
+# YOLOv8 Postprocessing Module
 
 Language switch: click [English](#english) or [中文](#chinese) to jump to the corresponding section.
 
-This module converts YOLOv8 detection output into source-coordinate detection records.
-
 ## Responsibilities
 
-- Resolve qualified static YOLOv8 detection layouts.
-- Consume either an integrated FP32 detection tensor or six BF16 regression/class planes from the three YOLOv8 scales.
-- Apply the class threshold and stable index scan, decode DFL only for score-qualified rows, pack those rows, and run the project-local `opt_nms` implementation on RPP.
-- Restore selected pixel-space `xywh` boxes to source coordinates on RPP and return one fixed-size compact result packet.
+Decode classic detection-head layout, apply score/NMS and collect selected records on the device.
 
 ## Output Contract
 
-The supported detection head contains four box channels followed directly by class-score channels; YOLOv8 has no separate objectness column:
-
-```text
-[x, y, w, h, class_scores...]
-```
-
-Validated contracts include:
-
-| Input | Output | Classes |
-|---|---|---:|
-| `[1,3,640,640]` | `[1,84,8400]` | 80 |
-| `[1,3,1024,1280]` | `[1,84,26880]` | 80 |
-| `[1,3,1088,1920]` | `[1,84,42840]` | 80 |
-| `[1,3,1440,2560]` | `[1,84,75600]` | 80 |
-
-The qualified release scope is static COCO80 detection. Classification, segmentation, pose, oriented-box, custom-class, dynamic-shape, and embedded-NMS outputs require separate postprocessing and validation.
-
-For split DFL heads, all three class planes remain in one temporary SRAM workspace from threshold filtering through candidate packing. Class filtering preserves scale-major spatial order, and the full-anchor box tensor is never materialized. Only qualified rows receive FP32 DFL decode. One fused row kernel and one record kernel pack candidates across all three scales before direct SRAM handoff to fixed-capacity `opt_nms`. The planned preparation workspace is 7,193,600 bytes at 1280×1024, 11,431,424 bytes at 1920×1088, and 20,129,920 bytes at 2560×1440. Each active workspace remains below the 22 MiB application planning limit.
+General classic record:16 bytes, BF16 box/score and INT32 class, max128 results. Legacy SDK candidate Top-K is fixed512. Fused classic D2H copies count plus128 records; separate copies only valid records. NV12 returns float original-image xyxy, default score.25/IoU.45/max300/class-aware/balanced.
 
 ## CPU Boundary
 
-Class filtering, stable index generation, selected-row DFL decode, row packing, NMS, class recovery, coordinate restoration, and result compaction execute on RPP. The host receives one fixed-size packet containing only the result header and compact detection records. There is no CPU decode or NMS fallback.
+Host parses compact output, restores/clips coordinates and removes empty boxes; it does not execute NMS. Graph IR replay outputs raw model-coordinate tensors, without drawing/restoration.
 
 ## Main API
 
-- `YoloV8Postprocessor::init()` validates the model contract, compiles the project-local `opt_nms` plan, and allocates persistent device/host result buffers.
-- `YoloV8Postprocessor::run()` executes the SRAM-bounded device path and performs one compact result D2H.
+`YoloV8Postprocessor::init/run`, shared appendPostprocess and `yolov8_rpp_nms::Nms::record`. NV12 NMS source/ASM and ABI provenance are under `rpp/postprocess/yolov8_rpp_nms` and build locally.
 
 ---
 
 <a id="chinese"></a>
 
-# RPP 后处理模块
+# YOLOv8 后处理模块
 
 语言切换：点击 [English](#english) 或 [中文](#chinese) 跳转到对应语言章节。
 
-本模块将 YOLOv8 检测输出转换为源图坐标下的检测记录。
+输入为静态 YOLOv8 detection head：4个框通道紧随 class score，不包含单独 objectness。框为模型坐标 cx/cy/w/h。Pipeline 校验输出布局并推导类别数；分割、姿态、旋转框和含内嵌 NMS 的模型需要另外适配。
 
-## 模块职责
+## classic
 
-- 解析已验证的静态 YOLOv8 检测布局。
-- 接收集成的 FP32 检测 tensor，或来自 YOLOv8 三个尺度的六路 BF16 regression/class 平面。
-- 在 RPP 上先完成类别阈值筛选和稳定索引扫描，仅对置信度命中的行执行 DFL 解码和行打包，再运行工程内置 `opt_nms`。
-- 在 RPP 上将像素坐标 `xywh` 检测框恢复到源图坐标，并返回一个固定大小的紧凑结果包。
+RPP 上执行转置/类型转换、nmspre、分数筛选、NMS 及选中记录收集。默认候选 Top-K 512，`--nms-topk 1..4096` 可调；最终最多128框，对应当前业务使用限制。
 
-## 输出契约
+每条选中记录16字节：4个 BF16 框坐标、BF16 score、对齐及 INT32 class ID。完整 boxes/scores/indices 保留在设备端。
 
-支持的检测 head 由 4 个框通道和紧随其后的类别分数通道组成；YOLOv8 不包含独立 objectness 通道：
+| 路径 | 结果 D2H |
+|---|---|
+| 整网融合 | 4字节 count + 固定128×16字节记录区，共2052字节/帧 |
+| 独立后处理 | 4字节 count + K×16字节有效记录，K≤128；零框只复制 count |
 
-```text
-[x, y, w, h, class_scores...]
-```
+独立路径 `YoloV8Postprocessor::run()` 的统计含收集及所需 SRAM/DDR 搬运，不是纯 DMA 耗时。融合图不能从整图耗时直接拆出 NMS 时间；算子比较需包含 classic 的 nmspre 并保持相同融合条件。
 
-已验证契约如下：
+## SDK YOLO NMS
 
-| 输入 | 输出 | 类别数 |
-|---|---|---:|
-| `[1,3,640,640]` | `[1,84,8400]` | 80 |
-| `[1,3,1024,1280]` | `[1,84,26880]` | 80 |
-| `[1,3,1088,1920]` | `[1,84,42840]` | 80 |
-| `[1,3,1440,2560]` | `[1,84,75600]` | 80 |
+`--nms performance|balanced|accuracy` 仅用于融合模式，需开启 `YOLO_ENABLE_YOLO_NMS`。engine 直接调用 `addYoloNms(raw, params)`，设置类别数、无 objectness、输入布局、score/IoU 阈值、class_agnostic 及 SDK policy。
 
-本版本的合格范围为静态 COCO80 检测。分类、分割、姿态、旋转框、自定义类别、动态 shape 和内嵌 NMS 输出需要单独适配和验证。
+| CLI | SDK policy | 取舍 |
+|---|---|---|
+| performance | kPERFORMANCE | 较小候选预算，优先性能 |
+| balanced | kBALANCED | 中间候选预算 |
+| accuracy | kACCURACY | 较大候选预算，保留更多候选 |
 
-对于拆分 DFL head，三路 class plane 从阈值筛选到候选打包始终保留在同一块临时 SRAM workspace。类别筛选保持 scale-major 空间顺序，不再物化全 anchor 框 tensor；仅对命中行执行 FP32 DFL 解码，并通过一次融合行 kernel 和一次记录 kernel 完成三尺度候选打包，然后在 SRAM 内直接交接给固定容量的 `opt_nms`。规划准备 workspace 在 1280×1024 下为 7,193,600 字节、1920×1088 下为 11,431,424 字节、2560×1440 下为 20,129,920 字节；每个活跃 workspace 均低于应用的 22 MiB 规划上限。
+应用不自行覆盖各 policy 的 bucket 参数，具体配置由匹配版本 SDK 决定。bucket 预筛选减少后续 greedy IoU 的候选数，不同预算可能改变结果；accuracy 名称不表示已完成 mAP 验收。`--nms-topk` 的非默认设置仅适用于 classic。
 
-## CPU 边界
+新输出为 INT32 count 和 FLOAT `[capacity,6]`：x1,y1,x2,y2,score,class。统一推理 Demo 先读取 count，再读取有效记录；容量取 SDK 实际 binding，不沿用 classic 的128条记录上限。Graph IR 回放按导出 tensor 容量复制输出，两者传输字节数可能不同。
 
-类别筛选、稳定索引生成、命中行 DFL 解码、行打包、NMS、类别恢复、坐标恢复和结果压缩均在 RPP 上执行。Host 仅接收一个包含结果头和紧凑检测记录的固定大小结果包，不存在 CPU decode 或 NMS fallback。
+## Host 边界
 
-## 主要 API
+CPU 只解析选中记录，复核分数、还原源图坐标、裁剪并过滤空框，不执行模型 decode 或 NMS。Graph IR 回放只输出模型坐标，不绘图或还原原图坐标。
 
-- `YoloV8Postprocessor::init()` 校验模型契约、编译工程内置 `opt_nms` 计划，并分配持久的 device/host 结果 buffer。
-- `YoloV8Postprocessor::run()` 执行受 SRAM 边界约束的 device 路径，并完成一次紧凑结果 D2H。
+构建与策略运行命令见[统一 Demo](../../demos/common/README.md)；后处理验证使用 `scripts/test.sh --module postprocess`，整网严格一致性验证使用 `--module inference`。

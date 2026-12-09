@@ -1,94 +1,107 @@
-# YOLOv8 Validation Tools
+<a id="english"></a>
 
-The validation tools compare model and application behavior without changing the product runtime.
+# Validation Tools
 
-## NMS reference matrix
+Language switch: click [English](#english) or [中文](#chinese) to jump to the corresponding section.
 
-`nms_reference.py` evaluates an integrated YOLOv8 detect head with four deterministic references:
+## Intended Audience
 
-- FP32 greedy NMS;
-- BF16 greedy NMS;
-- FP32 all-higher suppression;
-- BF16 all-higher suppression.
+These tools can ship with the source project, but they are validation tools, not inference runtime dependencies. Customers should start with the demo commands in the root README.
 
-It also checks the 2816-candidate capacity and can compare the four references with a demo detection JSON. The resulting category is a diagnostic hint, not a dataset accuracy conclusion.
+| Use | Entry | Audience |
+|---|---|---|
+| NV12 input/layout and four-model acceptance | `scripts/nv12_test.sh --build build --models weights --device` | Customer integration and acceptance; requires a test-enabled build and device service |
+| Graph IR export/replay acceptance | `scripts/test.sh --build build --model /path/to/yolov8s.onnx --module graph --output results/graph-new` | Customers integrating Graph IR |
+| Four-model performance report | `scripts/nv12_benchmark_models.py --help` | Customer performance measurement |
+| Module/integration/full regression runner | `regression/verify.py`, `demo_integration/verify.py` through `scripts/test.sh` | Optional engineering acceptance; select the modules used by the application |
+| Script/report unit tests and synthetic C++ fixtures | `test_scripts.py`, `benchmark_report_test.py`, remaining C++ sources | Development checks for scripts, pixels, topology, resource lifecycle and numerical behavior |
 
-Run the self-contained checks:
+Keep the C++ fixtures when building with `--tests`: CMake references them. A runtime deployment only needs the application, required libraries/kernel module and application data; it does not need `tools/validation`. Do not run every development fixture as a prerequisite for normal inference.
 
-```bash
-python3 -m unittest tools/validation/test_nms_reference.py -v
-```
+## Path Rules
 
-Generate deterministic fixtures, including 26880/33600/42840-anchor cases:
+Project resources and relative command-line paths are resolved from the current project root, independent of the calling directory. Explicit absolute arguments remain supported. SDK tools are found through PATH or the selected build configuration. Perfetto socket names are the SDK communication endpoints, not development-host resource paths.
 
-```bash
-python3 tools/validation/nms_reference.py generate-fixtures \
-  --output-dir build/validation/nms_reference/fixtures
-```
-
-Analyze an FP32 `[C,N]` head and compare it with the application output:
+## Entry Points
 
 ```bash
-python3 tools/validation/nms_reference.py analyze-head \
-  --head /path/to/head.npy \
-  --layout cn \
-  --source-width 1280 \
-  --source-height 720 \
-  --model-width 1280 \
-  --model-height 1024 \
-  --application-json build/validation/application.json \
-  --report build/validation/nms_reference/report.json
+bash scripts/build.sh --tests
+bash scripts/test.sh --build build --model /path/to/yolov8s.onnx \
+  --models /path/to/nv12-models --module all --output results/validation-new
 ```
 
-Raw BF16 files must contain `uint16` BF16 bits and require their tensor contract:
+Use [module regression](regression/README.md) for individual modules and manual commands. [Integration](demo_integration/README.md) covers the combined demo and Graph IR workflows. [NV12 verification](nv12/verify.py) checks input layouts, operator ABI/source hashes, pixels and the four model mappings.
+
+## Verification Sources
+
+| Directory | Coverage |
+|---|---|
+| `regression` | Module runner and script argument/unit checks |
+| `demo_integration` | Image/I420, channels, outputs, cleanup and Graph IR |
+| `nv12` | Host input contract, NMS planning, device pixels, four models and report evidence |
+| `network_preprocess` | Pixel/reference checks and preprocessing benchmark |
+| `normalize_fusion` | Normalization and guard checks |
+| `postprocess_compare` | Compact selected-record collection |
+| `large_anchors` | Large-anchor synthetic postprocessing |
+| `cleanup400` | Postprocessor stream and resource lifecycle |
+| `master_compat` | SDK compatibility graph topology |
+| `early_rgb` | Original-size early/after RGB output |
+| `fusion` | Separate/fused output comparison |
+| `onnx_opt` | Optimization modes and fixed-input raw-output repeatability |
+
+Build targets are defined in the root CMake and `demos/nv12/CMakeLists.txt`. Generated logs, CSV, JSON, trace and image outputs belong in the selected result directory. Validation source files do not require stored measurement results.
+
+---
+
+<a id="chinese"></a>
+
+# 验证工具
+
+语言切换：点击 [English](#english) 或 [中文](#chinese) 跳转到对应语言章节。
+
+## 提供对象
+
+这些工具可随源码交付，但属于验证工具，不是推理运行时依赖。客户首次使用应从根目录README中的demo命令开始。
+
+| 用途 | 入口 | 提供对象 |
+|---|---|---|
+| NV12输入/布局及四模型验收 | `scripts/nv12_test.sh --build build --models weights --device` | 客户集成和验收；需要启用测试的构建及设备服务 |
+| Graph IR导出/回放验收 | `scripts/test.sh --build build --model /path/to/yolov8s.onnx --module graph --output results/graph-new` | 需要集成Graph IR的客户 |
+| 四模型性能报告 | `scripts/nv12_benchmark_models.py --help` | 客户性能测试 |
+| 分模块/集成/完整回归 | 通过 `scripts/test.sh` 调用 `regression/verify.py`、`demo_integration/verify.py` | 可选工程验收，按应用实际使用的模块选择 |
+| 脚本/报告单测及合成C++用例 | `test_scripts.py`、`benchmark_report_test.py`、其余C++源码 | 开发专项检查：脚本、像素、拓扑、资源生命周期和数值行为 |
+
+启用 `--tests` 构建时需保留这些C++用例，CMake引用了它们。运行部署只需要应用、必要库/kernel模块及业务数据，不需要 `tools/validation`。正常推理无需先跑全部开发专项用例。
+
+## 路径规则
+
+项目资源和命令行相对路径统一以当前项目根目录为基准，不依赖启动脚本的工作目录；支持显式传入绝对路径。SDK工具通过PATH或所选构建配置定位。Perfetto socket名称属于SDK通信端点，不是开发主机资源路径。
+
+## 验证入口
 
 ```bash
-python3 tools/validation/nms_reference.py analyze-head \
-  --head /path/to/head_bf16.bin \
-  --head-dtype bf16 \
-  --layout nc \
-  --rows 42840 \
-  --dimensions 84 \
-  --report build/validation/nms_reference/bf16_42840.json
+bash scripts/build.sh --tests
+bash scripts/test.sh --build build --model /path/to/yolov8s.onnx \
+  --models /path/to/nv12-models --module all --output results/validation-new
 ```
 
-Run the FP32 ONNX reference directly and classify an application result:
+分模块与手动命令见[模块回归](regression/README.md)。[集成验证](demo_integration/README.md)覆盖组合demo和Graph IR流程。[NV12验收](nv12/verify.py)检查布局、算子ABI/来源哈希、像素及四模型映射。
 
-```bash
-python3 tools/validation/nms_reference.py analyze-onnx \
-  --model /path/to/yolov8n_640x640_sim.onnx \
-  --input assets/test.jpg \
-  --format rgb \
-  --application-json build/validation/n640_rgb.json \
-  --report build/validation/n640_rgb_nms_reference.json
-```
+## 验证源码
 
-For a high-resolution model that exposes six planar BF16 DFL bindings, enable
-the debug-only application dump and pass its manifest directly to the same
-analysis. The tool reconstructs the three regression/class scales, applies DFL
-and Sigmoid, and analyzes the packed BF16 head:
+| 目录 | 验证内容 |
+|---|---|
+| `regression` | 分模块执行器、脚本参数及单测 |
+| `demo_integration` | 图片/I420、多路、输出、错误清理和Graph IR |
+| `nv12` | Host输入契约、NMS规划、设备像素、四模型和报告证据 |
+| `network_preprocess` | 前处理像素参考比较和基准 |
+| `normalize_fusion` | 归一化和保护区 |
+| `postprocess_compare` | 紧凑选中记录收集 |
+| `large_anchors` | 大候选数合成后处理 |
+| `cleanup400` | 后处理stream与资源生命周期 |
+| `master_compat` | SDK兼容构图 |
+| `early_rgb` | 原尺寸RGB early/after回传 |
+| `fusion` | 独立/融合输出比较 |
+| `onnx_opt` | 优化开关及固定输入原始输出重复性 |
 
-```bash
-python3 tools/validation/nms_reference.py analyze-onnx \
-  --model /path/to/yolov8s_1920x1088_sim.onnx \
-  --input build/assets/test.jpg \
-  --format rgb \
-  --application-json build/validation/application.json \
-  --engine-input build/validation/raw.model_input.fp32.bin \
-  --engine-split-manifest build/validation/raw.manifest.json \
-  --report build/validation/full_reference.json
-```
-
-The raw dump is outside the measured loop and disabled by default. It adds
-debug D2H traffic and must not be enabled for performance publication.
-
-See the [NMS reference design](../../docs/design/YOLOv8_NMS_Reference_Design.md) for semantics, root-cause categories, runtime boundaries, and release gates.
-
-## Existing tools
-
-- `compare_onnx_detections.py`: compare application JSON with one FP32 ONNX Runtime greedy reference.
-- `compare_detection_json.py`: compare two application-format detection JSON files.
-- `verify_model_contracts.py`: verify the static detect tensor contracts of the supplied model matrix.
-
-The comparison is single-input implementation evidence. It is not a dataset
-mAP result or an accuracy-unchanged release claim.
+构建目标由根CMake和 `demos/nv12/CMakeLists.txt` 定义。运行日志、CSV、JSON、trace及图片写入所选结果目录；验证源码不依赖已保存的测量结果。

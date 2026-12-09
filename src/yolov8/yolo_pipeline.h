@@ -6,9 +6,9 @@
 #define XDLTEK_SAMPLES_YOLOV8_PIPELINE_H
 
 #include "detection_types.h"
+#include "rpp_network_preprocessor.h"
 
 #include <opencv2/core.hpp>
-#include <rpp_runtime.h>
 
 #include <cstddef>
 #include <memory>
@@ -16,18 +16,34 @@
 #include <vector>
 
 class RppInferEngine;
+class RppFusedEngine;
 class RppYoloPreprocessor;
 class YoloV8Postprocessor;
 
 /**
  * @brief User-visible options used to initialize a YOLOv8 pipeline instance.
  */
+enum class YoloNmsImplementation { Classic, Performance, Balanced, Accuracy };
+
+enum class ExecutionMode { Separate, FusedNetwork };
+
+enum class PreprocessBackend { FusedKernel, RppNetwork };
+// Early captures the RGB D2H branch in the graph; AfterGraph is a comparison path.
+enum class RgbHostOutput { Disabled, Early, AfterGraph };
+
 struct YoloV8PipelineOptions
 {
     std::string model_path;
-    std::string debug_dump_prefix;
+    ExecutionMode execution_mode = ExecutionMode::Separate;
+    std::string export_ir_dir;
+    std::string fusion_config;
+    RgbHostOutput rgb_host_output = RgbHostOutput::Disabled;
+    YoloNmsImplementation yolo_nms = YoloNmsImplementation::Classic;
+    bool onnx_opt = false; // OpenStream YOLOV8M_CONV_SWISH_FUSE; independent of graph fusion.
     int inference_count = 1;
     YoloV8Config config;
+    PreprocessBackend preprocess_backend = PreprocessBackend::FusedKernel;
+    NetworkPreprocessOptions network_preprocess;
 };
 
 /**
@@ -35,25 +51,16 @@ struct YoloV8PipelineOptions
  */
 struct YoloV8StageTimes
 {
+    bool fused_execution = false;
+    double fused_graph_ms = 0.0; // Includes input H2D and result D2H; no stage attribution.
     double input_h2d_ms = 0.0;
     size_t input_h2d_bytes = 0;
     double output_d2h_ms = 0.0;
     size_t output_d2h_bytes = 0;
+    size_t rgb_d2h_bytes = 0; // Included in output_d2h_bytes when RGB output is enabled.
     double preprocess_ms = 0.0;
     double inference_ms = 0.0;
     double postprocess_ms = 0.0;
-    double postprocess_filter_ms = 0.0;
-    double postprocess_decode_ms = 0.0;
-    double postprocess_pack_ms = 0.0;
-    double postprocess_candidate_ms = 0.0;
-    double postprocess_nms_ms = 0.0;
-    double postprocess_gather_ms = 0.0;
-    double postprocess_compact_ms = 0.0;
-    double postprocess_residual_ms = 0.0;
-    double host_parse_ms = 0.0;
-    double host_overhead_ms = 0.0;
-    double accelerator_compute_ms = 0.0;
-    size_t logical_output_bytes = 0U;
     double end_to_end_ms = 0.0;
 };
 
@@ -89,7 +96,7 @@ public:
     bool init(const YoloV8PipelineOptions& options, const std::vector<std::string>& class_names);
 
     /**
-     * @brief Run one BGR/RGB host image through preprocessing, inference, and postprocessing.
+     * @brief Run one OpenCV BGR host image through preprocessing, inference, and postprocessing.
      * @param image Host OpenCV image. Non-contiguous images are cloned before preprocessing.
      * @param detections Output detections restored to source-image coordinates.
      * @param times Optional per-stage timing output.
@@ -102,30 +109,30 @@ public:
      * @brief Run one I420 host frame through preprocessing, inference, and postprocessing.
      * @param yuv_data Host buffer packed as Y plane, U plane, then V plane.
      * @param yuv_bytes Number of bytes available in yuv_data.
-     * @param width Source frame width; must be even for I420.
-     * @param height Source frame height; must be even for I420.
+     * @param width Effective frame width; fused mode requires even dimensions.
+     * @param height Effective frame height; odd network inputs require even storage dimensions.
      * @param detections Output detections restored to source-frame coordinates.
      * @param times Optional per-stage timing output.
      */
+    // Optional storage dimensions describe full padded I420 planes; 0 means effective size.
     bool runI420(const void* yuv_data,
                  size_t yuv_bytes,
                  int width,
                  int height,
                  std::vector<Detection>& detections,
-                 YoloV8StageTimes* times = nullptr);
+                 YoloV8StageTimes* times = nullptr,
+                 int storage_width = 0, int storage_height = 0);
 
     /**
      * @brief Return the validated runtime configuration used by this pipeline.
      */
     const YoloV8Config& runtimeConfig() const { return config_; }
 
-    /**
-     * @brief Dump the last inference outputs for offline numerical diagnosis.
-     *
-     * The default path never calls this method. Enabling it adds debug D2H
-     * transfers after measured inference and is excluded from E2E timing.
-     */
-    bool dumpInferenceOutputs(const std::string& output_prefix) const;
+    // Borrowed original-size RGB CHW bytes, ready after a successful runI420().
+    // Read only after success; the next run, init or destruction may overwrite/release it.
+    const unsigned char* rgbHostBuffer() const;
+    /// Return the byte count of the valid borrowed RGB Host buffer.
+    size_t rgbHostBytes() const;
 
 private:
     /**
@@ -140,7 +147,8 @@ private:
                   bool continuous,
                   int format,
                   std::vector<Detection>& detections,
-                  YoloV8StageTimes* times);
+                  YoloV8StageTimes* times,
+                  int storage_width = 0, int storage_height = 0);
 
     /**
      * @brief Create or reuse preprocessing workspace for a source shape.
@@ -152,7 +160,9 @@ private:
     bool initPostprocessor(const std::vector<std::string>& class_names);
 
     std::unique_ptr<RppInferEngine> infer_engine_;
+    std::unique_ptr<RppFusedEngine> fused_engine_;
     std::unique_ptr<RppYoloPreprocessor> preprocessor_;
+    std::unique_ptr<RppNetworkPreprocessor> network_preprocessor_;
     std::unique_ptr<YoloV8Postprocessor> postprocessor_;
 
     YoloV8PipelineOptions options_;
@@ -160,10 +170,6 @@ private:
     int preprocessor_width_ = 0;
     int preprocessor_height_ = 0;
     bool initialized_ = false;
-    bool debug_input_dumped_ = false;
-    rtStream_t pipeline_stream_ = nullptr;
-    rtEvent_t inference_start_event_ = nullptr;
-    rtEvent_t inference_end_event_ = nullptr;
 };
 
 #endif // XDLTEK_SAMPLES_YOLOV8_PIPELINE_H
