@@ -25,7 +25,8 @@ Options:
   -l, --loop COUNT      Measured loop count. Default: 1
       --yuv-width N     I420 width for the YUV workload. Default: 1280
       --yuv-height N    I420 height for the YUV workload. Default: 720
-      --bf16-input      Use a BF16 model input binding.
+      --bf16-input      Prefer a BF16 model input binding (default).
+      --fp32-input      Keep the original FP32 model input binding.
   -h, --help            Show this help message.
 EOF
 }
@@ -71,8 +72,19 @@ run_demo() {
     local selected_output="$3"
     local bin
     local args
+    local workload_label="${selected_demo^^} image inference"
 
     case "${selected_demo}" in
+        all)
+            bin="${build_dir}/bin/yolov8_demo"
+            workload_label="RGB image and I420 frame"
+            selected_input="${build_dir}/assets"
+            selected_output="${build_dir}/output"
+            args=(-m "${model}" -l "${loop_count}"
+                  -i "${selected_input}/test.jpg" --yuv-input "${selected_input}/test_0.yuv"
+                  -o "${selected_output}/output_rgb.jpg" --yuv-output "${selected_output}/output_yuv.jpg"
+                  --yuv-width "${yuv_width}" --yuv-height "${yuv_height}")
+            ;;
         rgb)
             bin="${build_dir}/bin/yolov8_rgb_image_demo"
             [[ -z "${selected_input}" ]] && selected_input="${build_dir}/assets/test.jpg"
@@ -109,18 +121,18 @@ run_demo() {
 +------------------------------------------------------------------+
 |         XDL AI ACCELERATION - YOLOv8 OBJECT DETECTION            |
 +------------------------------------------------------------------+
-  Workload                 : ${selected_demo^^} image inference
+  Workload                 : ${workload_label}
   Model                    : ${model}
   Input                    : ${selected_input}
-  Measured frames          : ${loop_count} (+ 1 warmup)
-  Result image             : ${selected_output}
+  Measured frames          : ${loop_count} per workload (+ 1 warmup)
+  Output                   : ${selected_output}
 +------------------------------------------------------------------+
 EOF
     printf '%s' "${RESET}"
     echo "${CYAN}[START   ]${RESET} Launching accelerated inference pipeline"
     # Some SDK build helpers emit transient files in the process working
     # directory. Keep those files inside the selected build tree.
-    if [[ "${bf16_input}" == 1 ]]; then args+=(--bf16-input); fi
+    if [[ -n "${input_precision_flag}" ]]; then args+=("${input_precision_flag}"); fi
     (cd "${build_dir}" && "${bin}" "${args[@]}")
 }
 
@@ -132,7 +144,7 @@ build_dir="build"
 loop_count="1"
 yuv_width="1280"
 yuv_height="720"
-bf16_input=0
+input_precision_flag=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -168,8 +180,12 @@ while [[ $# -gt 0 ]]; do
             yuv_height="$2"
             shift 2
             ;;
-        --bf16-input)
-            bf16_input=1
+        --bf16-input|--fp32-input)
+            if [[ -n "${input_precision_flag}" && "${input_precision_flag}" != "$1" ]]; then
+                echo "--bf16-input and --fp32-input are mutually exclusive." >&2
+                exit 1
+            fi
+            input_precision_flag="$1"
             shift
             ;;
         -h|--help)
@@ -216,8 +232,7 @@ case "${demo}" in
             exit 1
         fi
         ensure_rpp_server
-        run_demo rgb "" ""
-        run_demo yuv "" ""
+        run_demo all "" ""
         ;;
     rgb|yuv)
         ensure_rpp_server

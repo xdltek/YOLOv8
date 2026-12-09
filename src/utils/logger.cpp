@@ -9,10 +9,8 @@
  */
 
 #include "logger.h"
-#include "ErrorRecorder.h"
 #include "logging.h"
 
-SampleErrorRecorder gRecorder;
 namespace sample
 {
     //! Default global logger instances used by OpenRT helper code.

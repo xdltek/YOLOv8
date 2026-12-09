@@ -75,12 +75,12 @@ private:
     bool owns_persistent_sram_ = false;
 
     rtEvent_t post_start_event_ = nullptr;
+    rtEvent_t prepare_start_event_ = nullptr;
     rtEvent_t filter_end_event_ = nullptr;
     rtEvent_t decode_end_event_ = nullptr;
-    rtEvent_t pack_end_event_ = nullptr;
     rtEvent_t candidate_end_event_ = nullptr;
+    rtEvent_t nms_start_event_ = nullptr;
     rtEvent_t nms_end_event_ = nullptr;
-    rtEvent_t gather_end_event_ = nullptr;
     rtEvent_t post_end_event_ = nullptr;
     rtEvent_t d2h_start_event_ = nullptr;
     rtEvent_t d2h_end_event_ = nullptr;

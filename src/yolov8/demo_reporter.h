@@ -94,25 +94,24 @@ inline void print_summary(const YoloV8StageTimes& times,
               << "  End-to-end latency       : " << color(kGreen) << times.end_to_end_ms
               << " ms / frame" << color(kReset) << "\n"
               << "  Measured frames          : " << loop_count << " (+ 1 warmup)\n"
-              << "  Benchmark duration       : " << total_ms << " ms\n"
+              << "  Measured frame time sum  : " << total_ms << " ms\n"
               << "  Detections (last frame)  : " << detection_count << "\n"
-              << color(kBold) << "\n  PIPELINE BREAKDOWN (average per frame)\n" << color(kReset)
+              << color(kBold) << "\n  PIPELINE BREAKDOWN (average elapsed time per frame)\n" << color(kReset)
               << "  Input H2D transfer       : " << times.input_h2d_ms << " ms  (" << input_kib << " KiB)\n"
               << "  Preprocess               : " << times.preprocess_ms << " ms\n"
               << "  OpenRT inference         : " << times.inference_ms << " ms\n"
               << "  Postprocess              : " << times.postprocess_ms << " ms\n"
               << "    Class filter/scan      : " << times.postprocess_filter_ms << " ms\n"
-              << "    DFL decode             : " << times.postprocess_decode_ms << " ms\n"
+              << "    DFL gather and decode  : " << times.postprocess_decode_ms << " ms\n"
               << "    Selected-row pack      : " << times.postprocess_pack_ms << " ms\n"
               << "    Candidate compact      : " << times.postprocess_candidate_ms << " ms\n"
               << "    opt_nms core           : " << times.postprocess_nms_ms << " ms\n"
-              << "    Selected-row gather    : " << times.postprocess_gather_ms << " ms\n"
-              << "    Restore/compact        : " << times.postprocess_compact_ms << " ms\n"
-              << "    Runtime/sync residual  : " << times.postprocess_residual_ms << " ms\n"
+              << "    Gather/restore/output  : " << times.postprocess_compact_ms << " ms\n"
+              << "    Unattributed intervals : " << times.postprocess_residual_ms << " ms\n"
               << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB fixed packet)\n"
               << "  Host result parse        : " << times.host_parse_ms << " ms  (" << logical_output_kib << " KiB valid data)\n"
-              << "  Host/runtime overhead    : " << times.host_overhead_ms << " ms\n"
-              << "  Accelerator compute      : " << times.accelerator_compute_ms << " ms\n"
+              << "  Unattributed frame time  : " << times.host_overhead_ms << " ms\n"
+              << "  Accelerator stage sum    : " << times.accelerator_compute_ms << " ms\n"
               << color(kBold) << "\n  RESULT\n" << color(kReset)
               << "  Visualization            : " << output_path << "\n"
               << color(kBlue) << "+------------------------------------------------------------------+\n" << color(kReset)

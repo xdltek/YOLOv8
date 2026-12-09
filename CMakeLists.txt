@@ -183,27 +183,20 @@ set_target_properties(yolov8_visualization PROPERTIES
     BUILD_RPATH "$ORIGIN;${RppRT_LIBS}"
 )
 
-add_executable(yolov8_rgb_image_demo
-    ${ROOT_DIRECTORY}/demos/rgb_image/main.cpp
+add_library(yolov8_demo_common STATIC demos/common/run_demo.cpp)
+target_include_directories(yolov8_demo_common
+    PUBLIC "${ROOT_DIRECTORY}/demos/common"
+    PRIVATE ${ThirdPartyLib_Include}
 )
-target_include_directories(yolov8_rgb_image_demo PRIVATE
-    ${ThirdPartyLib_Include}
-)
-target_link_libraries(yolov8_rgb_image_demo PRIVATE yolov8_core yolov8_visualization)
-set_target_properties(yolov8_rgb_image_demo PROPERTIES
-    BUILD_RPATH "$ORIGIN/../lib;${RppRT_LIBS}"
-)
+target_link_libraries(yolov8_demo_common PRIVATE yolov8_core yolov8_visualization)
 
-add_executable(yolov8_yuv_frame_demo
-    ${ROOT_DIRECTORY}/demos/yuv_frame/main.cpp
-)
-target_include_directories(yolov8_yuv_frame_demo PRIVATE
-    ${ThirdPartyLib_Include}
-)
-target_link_libraries(yolov8_yuv_frame_demo PRIVATE yolov8_core yolov8_visualization)
-set_target_properties(yolov8_yuv_frame_demo PROPERTIES
-    BUILD_RPATH "$ORIGIN/../lib;${RppRT_LIBS}"
-)
+add_executable(yolov8_demo demos/common/main.cpp)
+add_executable(yolov8_rgb_image_demo demos/rgb_image/main.cpp)
+add_executable(yolov8_yuv_frame_demo demos/yuv_frame/main.cpp)
+foreach(demo IN ITEMS yolov8_demo yolov8_rgb_image_demo yolov8_yuv_frame_demo)
+    target_link_libraries(${demo} PRIVATE yolov8_demo_common)
+    set_target_properties(${demo} PROPERTIES BUILD_RPATH "$ORIGIN/../lib;${RppRT_LIBS}")
+endforeach()
 
 file(MAKE_DIRECTORY ${YOLO_BUILD_ASSETS_DIR})
 file(MAKE_DIRECTORY ${YOLO_BUILD_OUTPUT_DIR})

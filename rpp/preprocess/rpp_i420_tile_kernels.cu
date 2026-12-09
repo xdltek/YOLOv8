@@ -194,47 +194,62 @@ __global__ void letterbox_i420_rgb_tile(
     blue[output_index] = i420_normalize<Output>((luma + i420_product(cb, 516) + 128) >> 8, inside);
 }
 
-// Nearest-neighbor 2x expansion repeats the same sample in a 2x2 output
-// block. The packed BF16 store writes both adjacent pixels at once.
-__device__ __attribute__((always_inline)) inline void i420_store_2x2(
-    float* dst, int index, int width, float value)
+struct I420Rgb
 {
-    dst[index] = value;
-    dst[index + 1] = value;
-    dst[index + width] = value;
-    dst[index + width + 1] = value;
+    int red;
+    int green;
+    int blue;
+};
+
+__device__ __attribute__((always_inline)) inline I420Rgb i420_rgb_at(
+    const unsigned char* y_plane, const unsigned char* u_plane, const unsigned char* v_plane,
+    int width, int x, int y)
+{
+    const int chroma_index = (y >> 1) * (width >> 1) + (x >> 1);
+    const int luma = i420_product(static_cast<int>(y_plane[y * width + x]) - 16, 298);
+    const int cb = static_cast<int>(u_plane[chroma_index]) - 128;
+    const int cr = static_cast<int>(v_plane[chroma_index]) - 128;
+    return {
+        rpp_min(rpp_max((luma + i420_product(cr, 409) + 128) >> 8, 0), 255),
+        rpp_min(rpp_max((luma + i420_product(cb, -100) + i420_product(cr, -208) + 128) >> 8, 0), 255),
+        rpp_min(rpp_max((luma + i420_product(cb, 516) + 128) >> 8, 0), 255),
+    };
 }
 
-__device__ __attribute__((always_inline)) inline void i420_store_2x2(
-    std::uint16_t* dst, int index, int width, std::uint16_t value)
+__device__ __attribute__((always_inline)) inline int bilinear_2x(
+    int center, int horizontal, int vertical, int diagonal)
 {
-    auto* words = reinterpret_cast<std::uint32_t*>(dst);
-    const std::uint32_t packed = static_cast<std::uint32_t>(value) * 0x10001U;
-    words[index >> 1] = packed;
-    words[(index + width) >> 1] = packed;
+    // Half-pixel mapping puts the output 1/4 of a pixel from the closest sample.
+    const int near_row = 3 * center + horizontal;
+    const int far_row = 3 * vertical + diagonal;
+    return (3 * near_row + far_row + 8) >> 4;
 }
 
 template<typename Output>
-__global__ void letterbox_i420_rgb_double(
+__global__ void letterbox_i420_rgb_bilinear_2x(
     const unsigned char* y_plane, const unsigned char* u_plane, const unsigned char* v_plane,
-    int input_width, Output* red, Output* green, Output* blue, int width, int first_source_row)
+    int input_width, int input_height, Output* red, Output* green, Output* blue,
+    int width, int first_content_row)
 {
     const int x = threadIdx.x;
     const int y = blockIdx.y;
-    const int sy = y + first_source_row;
-    const unsigned chroma_index =
-        (static_cast<unsigned>(sy) >> 1) * (static_cast<unsigned>(input_width) >> 1) +
-        (static_cast<unsigned>(x) >> 1);
-    const int luma = i420_product(static_cast<int>(y_plane[sy * input_width + x]) - 16, 298);
-    const int cb = static_cast<int>(u_plane[chroma_index]) - 128;
-    const int cr = static_cast<int>(v_plane[chroma_index]) - 128;
-    const int index = 2 * (y * width + x);
-    i420_store_2x2(red, index, width,
-        i420_normalize<Output>((luma + i420_product(cr, 409) + 128) >> 8, 1));
-    i420_store_2x2(green, index, width,
-        i420_normalize<Output>((luma + i420_product(cb, -100) + i420_product(cr, -208) + 128) >> 8, 1));
-    i420_store_2x2(blue, index, width,
-        i420_normalize<Output>((luma + i420_product(cb, 516) + 128) >> 8, 1));
+    const int content_y = y + first_content_row;
+    const int sx = x >> 1;
+    const int sy = content_y >> 1;
+    const int nx = rpp_min(rpp_max(sx + 2 * (x & 1) - 1, 0), input_width - 1);
+    const int ny = rpp_min(rpp_max(sy + 2 * (content_y & 1) - 1, 0), input_height - 1);
+    const auto center = i420_rgb_at(y_plane, u_plane, v_plane, input_width, sx, sy);
+    const auto horizontal = i420_rgb_at(y_plane, u_plane, v_plane, input_width, nx, sy);
+    const auto vertical = i420_rgb_at(y_plane, u_plane, v_plane, input_width, sx, ny);
+    const auto diagonal = i420_rgb_at(y_plane, u_plane, v_plane, input_width, nx, ny);
+    const int index = y * width + x;
+    constexpr float normalize = 1.0f / 255.0f;
+    red[index] = model_input_value<Output>(normalize *
+        bilinear_2x(center.red, horizontal.red, vertical.red, diagonal.red));
+    green[index] = model_input_value<Output>(normalize *
+        bilinear_2x(center.green, horizontal.green, vertical.green, diagonal.green));
+    blue[index] = model_input_value<Output>(normalize *
+        bilinear_2x(center.blue, horizontal.blue, vertical.blue, diagonal.blue));
 }
 
 template<typename Output>
@@ -273,15 +288,11 @@ static void launch_i420_tile_typed(rtStream_t stream, const void* input,
         grid.y = content_rows;
         block.x = resized_width;
         Output* content = output + static_cast<size_t>(local_top) * width + pad_left;
-        // Exact 2x expansion has identical nearest-neighbor samples in a 2x2
-        // output block. Preserve whole pairs across tiles and aligned stores.
-        if (resized_width == 2 * input_width && resized_height == 2 * input_height &&
-            ((content_rows | (content_first - pad_top) | pad_left) & 1) == 0) {
-            grid.y = content_rows / 2;
-            block.x = input_width;
-            letterbox_i420_rgb_double<<<grid, block, 0, stream>>>(
-                y_plane, u_plane, v_plane, input_width, content, content + tile_stride_elements,
-                content + 2U * tile_stride_elements, width, (content_first - pad_top) / 2);
+        if (resized_width == 2 * input_width && resized_height == 2 * input_height) {
+            letterbox_i420_rgb_bilinear_2x<<<grid, block, 0, stream>>>(
+                y_plane, u_plane, v_plane, input_width, input_height, content,
+                content + tile_stride_elements, content + 2U * tile_stride_elements,
+                width, content_first - pad_top);
         }
         else if (resized_width == input_width && resized_height == input_height) {
             letterbox_i420_rgb_tile<Output, true, true><<<grid, block, 0, stream>>>(

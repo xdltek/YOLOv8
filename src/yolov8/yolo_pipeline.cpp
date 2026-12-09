@@ -12,8 +12,8 @@
 #include <Infer.h>
 #include <opencv2/core.hpp>
 
-#include <chrono>
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <limits>
 
@@ -83,14 +83,6 @@ bool update_config_from_model(const RppInferEngine& infer_engine, YoloV8Config& 
     return true;
 }
 
-/**
- * @brief Measure elapsed milliseconds between two host timestamps.
- */
-double elapsed_ms(const std::chrono::high_resolution_clock::time_point& start,
-                  const std::chrono::high_resolution_clock::time_point& stop)
-{
-    return std::chrono::duration<double, std::milli>(stop - start).count();
-}
 }
 
 /**
@@ -253,12 +245,6 @@ bool YoloV8Pipeline::runI420(const void* yuv_data,
                     times);
 }
 
-bool YoloV8Pipeline::dumpInferenceOutputs(const std::string& output_prefix) const
-{
-    return initialized_ && infer_engine_ != nullptr && pipeline_stream_ != nullptr &&
-        infer_engine_->dumpOutputBindings(output_prefix, pipeline_stream_);
-}
-
 /**
  * @brief Shared input path used by RGB and YUV demos to execute one full pipeline pass.
  */
@@ -332,17 +318,6 @@ bool YoloV8Pipeline::runInput(const void* data,
     local_times.input_h2d_ms = preprocess_profile.host_to_device_ms;
     local_times.input_h2d_bytes = preprocess_profile.host_to_device_bytes;
 
-    // Capture preprocessing evidence before OpenRT can reuse the input binding.
-    // The dump runs once (normally during warmup) and remains disabled unless
-    // an explicit debug prefix was provided by the demo.
-    if (!options_.debug_dump_prefix.empty() && !debug_input_dumped_) {
-        if (!infer_engine_->dumpInputBinding(options_.debug_dump_prefix,
-                                             pipeline_stream_)) {
-            return false;
-        }
-        debug_input_dumped_ = true;
-    }
-
     if (rtEventRecord(inference_start_event_, pipeline_stream_) != rtSuccess) return false;
     {
         PERF_SCOPE_CATE("yolov8_pipeline_inference_stage", "inference");
@@ -367,6 +342,8 @@ bool YoloV8Pipeline::runInput(const void* data,
             return false;
         }
     }
+    // Postprocess waits for its D2H end event on the same stream, so both
+    // inference events have completed before they are read.
     float inference_ms = 0.0F;
     if (rtEventElapsedTime(&inference_ms, inference_start_event_,
                            inference_end_event_) != rtSuccess) {
@@ -379,7 +356,6 @@ bool YoloV8Pipeline::runInput(const void* data,
     local_times.postprocess_pack_ms = postprocess_profile.head_pack_device_ms;
     local_times.postprocess_candidate_ms = postprocess_profile.candidate_compact_device_ms;
     local_times.postprocess_nms_ms = postprocess_profile.nms_core_device_ms;
-    local_times.postprocess_gather_ms = postprocess_profile.selected_gather_device_ms;
     local_times.postprocess_compact_ms = postprocess_profile.compact_device_ms;
     local_times.postprocess_residual_ms = postprocess_profile.timing_residual_ms;
     local_times.output_d2h_ms = postprocess_profile.device_to_host_device_ms;
@@ -394,9 +370,8 @@ bool YoloV8Pipeline::runInput(const void* data,
         std::chrono::steady_clock::now() - total_begin).count();
     const double measured_device_ms = local_times.input_h2d_ms +
         local_times.accelerator_compute_ms + local_times.output_d2h_ms;
-    local_times.host_overhead_ms = std::max(
-        0.0, local_times.end_to_end_ms - measured_device_ms -
-                 local_times.host_parse_ms);
+    local_times.host_overhead_ms = local_times.end_to_end_ms - measured_device_ms -
+                                   local_times.host_parse_ms;
 
     if (times != nullptr) {
         *times = local_times;

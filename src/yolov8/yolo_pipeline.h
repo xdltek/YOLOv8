@@ -25,10 +25,9 @@ class YoloV8Postprocessor;
 struct YoloV8PipelineOptions
 {
     std::string model_path;
-    std::string debug_dump_prefix;
     int inference_count = 1;
     YoloV8Config config;
-    bool use_bf16_input = false;
+    bool use_bf16_input = true;
 };
 
 /**
@@ -48,12 +47,12 @@ struct YoloV8StageTimes
     double postprocess_pack_ms = 0.0;
     double postprocess_candidate_ms = 0.0;
     double postprocess_nms_ms = 0.0;
-    double postprocess_gather_ms = 0.0;
+    double postprocess_gather_ms = 0.0; // Gather is included in the fused output span.
     double postprocess_compact_ms = 0.0;
     double postprocess_residual_ms = 0.0;
     double host_parse_ms = 0.0;
-    double host_overhead_ms = 0.0;
-    double accelerator_compute_ms = 0.0;
+    double host_overhead_ms = 0.0; // Wall time minus stage spans and host parsing.
+    double accelerator_compute_ms = 0.0; // Sum of preprocess, inference and postprocess spans.
     size_t logical_output_bytes = 0U;
     double end_to_end_ms = 0.0;
 };
@@ -120,14 +119,6 @@ public:
      */
     const YoloV8Config& runtimeConfig() const { return config_; }
 
-    /**
-     * @brief Dump the last inference outputs for offline numerical diagnosis.
-     *
-     * The default path never calls this method. Enabling it adds debug D2H
-     * transfers after measured inference and is excluded from E2E timing.
-     */
-    bool dumpInferenceOutputs(const std::string& output_prefix) const;
-
 private:
     /**
      * @brief Run one generic input descriptor through preprocessing, inference, and postprocessing.
@@ -161,7 +152,6 @@ private:
     int preprocessor_width_ = 0;
     int preprocessor_height_ = 0;
     bool initialized_ = false;
-    bool debug_input_dumped_ = false;
     rtStream_t pipeline_stream_ = nullptr;
     rtEvent_t inference_start_event_ = nullptr;
     rtEvent_t inference_end_event_ = nullptr;

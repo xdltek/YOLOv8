@@ -9,15 +9,37 @@
 #include "sampleCommon.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <exception>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <vector>
 
 namespace
 {
+constexpr std::size_t kBuilderWorkspaceBytes = std::size_t{1} << 30;
+constexpr std::size_t kBoundaryAllocationUnit = 1U * 1024U * 1024U;
+constexpr std::size_t kBoundaryBindingAlignment = 256U;
+constexpr char kBackboneWritebackScratch[] = "yolov8_backbone_writeback_scratch";
+
+// SDK 1.6.12.1 can write a final tile past the logical Slice output.
+// Give every standalone output and joined tensor a trailing guard unit.
+std::size_t guardedBoundaryBytes(std::size_t bytes)
+{
+    return ((bytes + kBoundaryAllocationUnit - 1U) /
+            kBoundaryAllocationUnit + 1U) * kBoundaryAllocationUnit;
+}
+
+using BuildClock = std::chrono::steady_clock;
+
+void reportBuildTime(const char* stage, BuildClock::time_point start)
+{
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        BuildClock::now() - start);
+    std::cout << "[ENGINE  ] " << stage << " ready in " << elapsed.count()
+              << " ms." << std::endl;
+}
+
 /**
  * @brief Read model input tensor dimensions and infer the spatial width and height.
  * @param dims Runtime binding dimensions.
@@ -84,12 +106,11 @@ infer1::ITensor* findTensorBySuffixAndShape(
 
 RppInferEngine::~RppInferEngine()
 {
-    for (void* buffer : stage_boundary_buffers_) {
+    for (void* buffer : stage_boundary_copy_sources_) {
         if (buffer != nullptr) rtFree(buffer);
     }
-    if (stage_combined_buffer_ != nullptr && !stage_direct_boundary_binding_) {
-        rtFree(stage_combined_buffer_);
-    }
+    if (backbone_writeback_scratch_ != nullptr) rtFree(backbone_writeback_scratch_);
+    if (stage_combined_buffer_ != nullptr) rtFree(stage_combined_buffer_);
 }
 
 /**
@@ -133,17 +154,17 @@ bool RppInferEngine::init()
         return false;
     }
     const auto configure_input = [this](infer1::INetworkDefinition& definition) {
-        if (!use_bf16_input_) return true;
-        if (definition.getNbInputs() != 1 ||
-            definition.getInput(0)->getType() != infer1::DataType::kFLOAT) {
-            std::cerr << "BF16 input mode requires one FP32 image input in the ONNX model."
-                      << std::endl;
-            return false;
-        }
+        if (!use_bf16_input_ || definition.getNbInputs() != 1) return;
         auto* input = definition.getInput(0);
+        const auto dims = input->getDimensions();
+        if (input->getType() != infer1::DataType::kFLOAT ||
+            dims.nbDims != 3 || dims.d[0] != 3 || dims.d[1] <= 0 || dims.d[2] <= 0) {
+            // Preserve the binding of exports outside the static CHW conversion contract.
+            use_bf16_input_ = false;
+            return;
+        }
         input->setType(infer1::DataType::kBF);
         input->setAllowedFormats(1U << static_cast<unsigned>(infer1::TensorFormat::kLINEAR));
-        return true;
     };
 
     // Keep the original ONNX as the only model artifact. Match the validated
@@ -261,18 +282,10 @@ bool RppInferEngine::init()
                   << ", boundary=" << boundary_tensor_names.back()
                   << ", budget=22 MiB" << std::endl;
     }
-    // On SDK 1.6.12.1, changing the input binding can change the compiled
-    // execution of the extended, three-stage backbone. Keep its FP32 input.
-    if (use_bf16_input_ && stage_early_backbone && boundary_tensor_names.size() > 1U) {
-        use_bf16_input_ = false;
-        std::cout << "[ENGINE  ] Using a linear FP32 input for the three-engine SRAM plan."
-                  << std::endl;
-    }
-
     // Large static profiles expose the complete DAG frontier as bounded linear
-    // BF16 device bindings. The parts are joined with same-stream Device-to-Device
-    // copies in DDR, so the downstream stage sees every original tensor shape
-    // without an OpenRT Concat or any Host transfer.
+    // BF16 device bindings. An aligned last part can write into the consumer
+    // buffer. Other parts use isolated write guards and a same-stream copy.
+    std::vector<bool> last_frontier_parts;
     if (stage_early_backbone) {
         constexpr std::size_t kMaxFrontierBindingBytes =
             10U * 1024U * 1024U - 1U;
@@ -343,8 +356,9 @@ bool RppInferEngine::init()
                 stage_boundary_bytes_.push_back(
                     static_cast<std::size_t>(channels_per_part) *
                     bytes_per_channel);
+                last_frontier_parts.push_back(part == part_count - 1);
             }
-            stage_combined_bytes_ += bytes;
+            stage_combined_bytes_ += guardedBoundaryBytes(bytes);
             frontier_specs.push_back(spec);
         }
 
@@ -365,17 +379,22 @@ bool RppInferEngine::init()
             std::cerr << "Unable to create the YOLOv8 backbone stage." << std::endl;
             return false;
         }
-        if (!configure_input(*backbone_network)) return false;
+        configure_input(*backbone_network);
         backbone_network->unmarkOutput(*backbone_network->getOutput(0));
         // The first engine ends at the earliest complete frontier. A wider
         // profile may add a middle engine below; asking this engine to compute
         // both frontier tensors would recreate the SRAM peak that the cut is
         // intended to remove.
-        for (const FrontierSpec& spec : {frontier_specs.front()}) {
+        {
+            const FrontierSpec& spec = frontier_specs.front();
             infer1::ITensor* backbone_frontier = findTensorByName(
                 *backbone_network, spec.tensor_name);
             if (backbone_frontier == nullptr) return false;
-            for (int part = 0; part < spec.part_count; ++part) {
+            // SDK 1.6.12.1 can leave rows unwritten in the first output of
+            // this tiled, three-stage backbone. Give that output slot a
+            // one-channel scratch slice. Consumers use only the full frontier.
+            const bool use_writeback_scratch = frontier_specs.size() > 1U;
+            for (int part = use_writeback_scratch ? -1 : 0; part < spec.part_count; ++part) {
                 infer1::Dims start{};
                 infer1::Dims size = spec.dimensions;
                 infer1::Dims stride{};
@@ -385,8 +404,9 @@ bool RppInferEngine::init()
                     start.d[axis] = 0;
                     stride.d[axis] = 1;
                 }
-                start.d[0] = part * spec.channels_per_part;
-                size.d[0] = spec.channels_per_part;
+                const bool scratch = part == -1;
+                start.d[0] = scratch ? 0 : part * spec.channels_per_part;
+                size.d[0] = scratch ? 1 : spec.channels_per_part;
                 infer1::ISliceLayer* output = backbone_network->addSlice(
                     *backbone_frontier, start, size, stride);
                 if (output == nullptr) return false;
@@ -394,16 +414,17 @@ bool RppInferEngine::init()
                 output->setOutputType(0, infer1::DataType::kBF);
                 output->getOutput(0)->setType(infer1::DataType::kBF);
                 output->getOutput(0)->setAllowedFormats(linear);
-                const std::size_t boundary_index =
-                    spec.first_part + static_cast<std::size_t>(part);
-                output->getOutput(0)->setName(
-                    stage_boundary_names_[boundary_index].c_str());
+                const char* name = scratch ? kBackboneWritebackScratch
+                    : stage_boundary_names_[spec.first_part + static_cast<std::size_t>(part)].c_str();
+                output->getOutput(0)->setName(name);
                 backbone_network->markOutput(*output->getOutput(0));
             }
         }
         backbone_builder->setMaxBatchSize(1);
-        backbone_config->setMaxWorkspaceSize((size_t)1_GiB);
-        backbone_config->setFlag(BuilderFlag::kBF16);
+        backbone_config->setMaxWorkspaceSize(kBuilderWorkspaceBytes);
+        backbone_config->setFlag(infer1::BuilderFlag::kBF16);
+        std::cout << "[ENGINE  ] Building backbone stage..." << std::endl;
+        const auto backbone_build_start = BuildClock::now();
         backbone_engine_ptr_ = std::shared_ptr<infer1::IEngine>(
             backbone_builder->buildEngineWithConfig(
                 *backbone_network, *backbone_config));
@@ -411,6 +432,7 @@ bool RppInferEngine::init()
             std::cerr << "Unable to build the YOLOv8 backbone stage." << std::endl;
             return false;
         }
+        reportBuildTime("Backbone stage", backbone_build_start);
 
         // When the retained frontier contains a later main-path tensor plus an
         // earlier skip tensor, isolate the intervening block in a middle engine.
@@ -508,8 +530,10 @@ bool RppInferEngine::init()
                 }
             }
             middle_builder->setMaxBatchSize(1);
-            middle_config->setMaxWorkspaceSize((size_t)1_GiB);
-            middle_config->setFlag(BuilderFlag::kBF16);
+            middle_config->setMaxWorkspaceSize(kBuilderWorkspaceBytes);
+            middle_config->setFlag(infer1::BuilderFlag::kBF16);
+            std::cout << "[ENGINE  ] Building middle stage..." << std::endl;
+            const auto middle_build_start = BuildClock::now();
             middle_engine_ptr_ = std::shared_ptr<infer1::IEngine>(
                 middle_builder->buildEngineWithConfig(
                     *middle_network, *middle_config));
@@ -518,6 +542,7 @@ bool RppInferEngine::init()
                           << std::endl;
                 return false;
             }
+            reportBuildTime("Middle stage", middle_build_start);
         }
 
         for (std::size_t tensor_index = 0;
@@ -562,7 +587,7 @@ bool RppInferEngine::init()
         std::cout << "[ENGINE  ] SRAM-safe early-backbone frontier: "
                   << stage_boundary_names_.size()
                   << " BF16 parts across " << frontier_specs.size()
-                  << " tensors joined in device DDR; largest="
+                  << " tensors in device DDR; largest part="
                   << (static_cast<double>(*std::max_element(
                           stage_boundary_bytes_.begin(),
                           stage_boundary_bytes_.end())) /
@@ -675,20 +700,23 @@ bool RppInferEngine::init()
     // Keep the complete augmented network in memory for this process. Persistent
     // engine serialization remains disabled because it is not reliable on this path.
     builder->setMaxBatchSize(1);
-    config->setMaxWorkspaceSize((size_t)1_GiB);
-    config->setFlag(BuilderFlag::kBF16);
-    if (!staged_backbone_ && !configure_input(*network)) return false;
+    config->setMaxWorkspaceSize(kBuilderWorkspaceBytes);
+    config->setFlag(infer1::BuilderFlag::kBF16);
+    if (!staged_backbone_) configure_input(*network);
 
+    const char* output_stage = staged_backbone_ ? "Head stage" : "OpenRT engine";
+    std::cout << "[ENGINE  ] Building " << output_stage << "..." << std::endl;
+    const auto output_build_start = BuildClock::now();
     engine_ptr_ = std::shared_ptr<infer1::IEngine>(builder->buildEngineWithConfig(*network, *config));
     if (!engine_ptr_) {
+        std::cerr << "Unable to build " << output_stage << "." << std::endl;
         return false;
     }
+    reportBuildTime(output_stage, output_build_start);
 
     if (config->getFlag(infer1::BuilderFlag::kINT8)) {
         sample::user_visible_log("Since the model includes quantization layers, inference is performed with int8 precision.");
     }
-
-    std::cout << "[ENGINE  ] In-memory BF16 engine is ready." << std::endl;
 
     struct OutputBinding
     {
@@ -792,6 +820,19 @@ bool RppInferEngine::init()
         backbone_buffer_ptr_ =
             std::make_shared<samplesCommon::RppBufferManager>(backbone_engine_ptr_);
         if (backbone_buffer_ptr_ == nullptr) return false;
+        if (middle_engine_ptr_ != nullptr) {
+            const int index = backbone_engine_ptr_->getBindingIndex(kBackboneWritebackScratch);
+            const auto bytes = backbone_buffer_ptr_->size(kBackboneWritebackScratch);
+            if (index < 0 || backbone_engine_ptr_->bindingIsInput(index) ||
+                bytes == 0U || bytes == samplesCommon::RppBufferManager::kINVALID_SIZE_VALUE ||
+                rtMalloc(&backbone_writeback_scratch_, guardedBoundaryBytes(bytes)) != rtSuccess ||
+                backbone_writeback_scratch_ == nullptr) {
+                std::cerr << "Unable to bind the YOLOv8 backbone writeback scratch." << std::endl;
+                return false;
+            }
+            backbone_buffer_ptr_->getDeviceBindings()[static_cast<std::size_t>(index)] =
+                backbone_writeback_scratch_;
+        }
         backbone_context_ptr_.reset(backbone_engine_ptr_->createExecutionContext());
         if (backbone_context_ptr_ == nullptr) return false;
         if (middle_engine_ptr_ != nullptr) {
@@ -812,8 +853,17 @@ bool RppInferEngine::init()
                 return false;
             }
         }
-        constexpr std::size_t kBoundaryAllocationUnit = 1U * 1024U * 1024U;
-        stage_boundary_buffers_.reserve(stage_boundary_names_.size());
+        if (stage_combined_bytes_ == 0U || stage_input_names_.empty() ||
+            stage_input_names_.size() != stage_input_offsets_.size()) {
+            return false;
+        }
+        if (rtMalloc(&stage_combined_buffer_, stage_combined_bytes_) != rtSuccess ||
+            stage_combined_buffer_ == nullptr) {
+            std::cerr << "Unable to allocate the YOLOv8 stage frontier." << std::endl;
+            return false;
+        }
+        std::size_t direct_bytes = 0U;
+        stage_boundary_copy_sources_.reserve(stage_boundary_names_.size());
         stage_boundary_from_middle_.reserve(stage_boundary_names_.size());
         for (std::size_t boundary_index = 0;
              boundary_index < stage_boundary_names_.size(); ++boundary_index) {
@@ -837,21 +887,21 @@ bool RppInferEngine::init()
                 return false;
             }
 
-            // SDK 1.6.12.1 may emit one final tiled CDMA write beyond the
-            // logical size of an external Slice output. Keep one rounded DDR
-            // guard unit while exposing only the original tensor dimensions
-            // to both engines. This is device memory padding, not model data.
-            const std::size_t padded_bytes =
-                ((logical_bytes + kBoundaryAllocationUnit - 1U) /
-                 kBoundaryAllocationUnit + 1U) * kBoundaryAllocationUnit;
-            void* boundary = nullptr;
-            if (rtMalloc(&boundary, padded_bytes) != rtError_t::rtSuccess ||
-                boundary == nullptr) {
-                std::cerr << "Unable to allocate padded YOLOv8 stage boundary ("
-                          << padded_bytes << " bytes)." << std::endl;
-                return false;
+            const std::size_t offset = stage_boundary_offsets_[boundary_index];
+            const bool direct = last_frontier_parts[boundary_index] &&
+                offset % kBoundaryBindingAlignment == 0U;
+            void* boundary = static_cast<char*>(stage_combined_buffer_) + offset;
+            if (direct) {
+                direct_bytes += logical_bytes;
+            } else {
+                const std::size_t padded_bytes = guardedBoundaryBytes(logical_bytes);
+                if (rtMalloc(&boundary, padded_bytes) != rtSuccess || boundary == nullptr) {
+                    std::cerr << "Unable to allocate padded YOLOv8 stage boundary ("
+                              << padded_bytes << " bytes)." << std::endl;
+                    return false;
+                }
             }
-            stage_boundary_buffers_.push_back(boundary);
+            stage_boundary_copy_sources_.push_back(direct ? nullptr : boundary);
             stage_boundary_from_middle_.push_back(from_middle);
             producer_buffers->getDeviceBindings()[static_cast<std::size_t>(
                 from_middle ? middle_output_index : backbone_output_index)] = boundary;
@@ -862,26 +912,8 @@ bool RppInferEngine::init()
                       << std::endl;
             return false;
         }
-        stage_direct_boundary_binding_ =
-            stage_input_names_.size() == 1U &&
-            stage_input_offsets_[0] == 0U &&
-            stage_boundary_buffers_.size() == 1U &&
-            stage_boundary_offsets_.size() == 1U &&
-            stage_boundary_bytes_.size() == 1U &&
-            stage_boundary_offsets_[0] == 0U &&
-            stage_boundary_bytes_[0] == stage_combined_bytes_;
-        if (stage_direct_boundary_binding_) {
-            stage_combined_buffer_ = stage_boundary_buffers_[0];
-            std::cout << "[ENGINE  ] Direct single-frontier device binding; "
-                         "DDR join copy omitted."
-                      << std::endl;
-        } else if (rtMalloc(&stage_combined_buffer_, stage_combined_bytes_) !=
-                       rtError_t::rtSuccess ||
-                   stage_combined_buffer_ == nullptr) {
-            std::cerr << "Unable to allocate the combined YOLOv8 stage boundary."
-                      << std::endl;
-            return false;
-        }
+        std::cout << "[ENGINE  ] Direct frontier bindings avoid " << direct_bytes
+                  << " bytes of DDR join copies per frame." << std::endl;
         for (std::size_t input_index = 0;
              input_index < stage_input_names_.size(); ++input_index) {
             const int binding_index = engine_ptr_->getBindingIndex(
@@ -921,6 +953,8 @@ bool RppInferEngine::init()
             return false;
         }
     }
+    std::cout << "[ENGINE  ] Model input binding: "
+              << samplesCommon::data_type_to_string(input_data_type_) << std::endl;
     return !input_name_.empty();
 }
 
@@ -999,17 +1033,18 @@ bool RppInferEngine::enqueueContext(rtStream_t stream)
     }
     const auto join_stage_outputs = [&](bool from_middle) {
         if (stage_combined_buffer_ == nullptr ||
-            stage_boundary_buffers_.size() != stage_boundary_offsets_.size() ||
-            stage_boundary_buffers_.size() != stage_boundary_bytes_.size() ||
-            stage_boundary_buffers_.size() != stage_boundary_from_middle_.size()) {
+            stage_boundary_copy_sources_.size() != stage_boundary_offsets_.size() ||
+            stage_boundary_copy_sources_.size() != stage_boundary_bytes_.size() ||
+            stage_boundary_copy_sources_.size() != stage_boundary_from_middle_.size()) {
             return false;
         }
-        for (std::size_t index = 0; index < stage_boundary_buffers_.size(); ++index) {
-            if (stage_boundary_from_middle_[index] != from_middle) continue;
+        for (std::size_t index = 0; index < stage_boundary_copy_sources_.size(); ++index) {
+            void* source = stage_boundary_copy_sources_[index];
+            if (source == nullptr || stage_boundary_from_middle_[index] != from_middle) continue;
             void* destination = static_cast<void*>(
                 static_cast<char*>(stage_combined_buffer_) +
                 stage_boundary_offsets_[index]);
-            if (rtMemcpyAsync(destination, stage_boundary_buffers_[index],
+            if (rtMemcpyAsync(destination, source,
                               stage_boundary_bytes_[index],
                               rtMemcpyDeviceToDevice, stream) != rtSuccess) {
                 sample::LOG_ERROR() << "YOLOv8 device frontier join failed."
@@ -1019,8 +1054,7 @@ bool RppInferEngine::enqueueContext(rtStream_t stream)
         }
         return true;
     };
-    if (staged_backbone_ && !stage_direct_boundary_binding_ &&
-        !join_stage_outputs(false)) {
+    if (staged_backbone_ && !join_stage_outputs(false)) {
         return false;
     }
     if (middle_context_ptr_ != nullptr) {
@@ -1048,127 +1082,4 @@ bool RppInferEngine::enqueueContext(rtStream_t stream)
 bool RppInferEngine::enqueue(rtStream_t stream)
 {
     return enqueueContext(stream);
-}
-
-bool RppInferEngine::dumpOutputBindings(const std::string& output_prefix,
-                                        rtStream_t stream) const
-{
-    if (output_prefix.empty() || stream == nullptr || engine_ptr_ == nullptr ||
-        buffer_ptr_ == nullptr || output_names_.empty()) {
-        return false;
-    }
-    const std::filesystem::path prefix(output_prefix);
-    if (prefix.has_parent_path()) {
-        std::error_code error;
-        std::filesystem::create_directories(prefix.parent_path(), error);
-        if (error) return false;
-    }
-    std::ofstream manifest(output_prefix + ".manifest.json",
-                           std::ios::out | std::ios::trunc);
-    if (!manifest) return false;
-    manifest << "{\n  \"debug_only\": true,\n  \"bindings\": [\n";
-    for (std::size_t output_index = 0; output_index < output_names_.size();
-         ++output_index) {
-        const std::string& name = output_names_[output_index];
-        const int binding_index = engine_ptr_->getBindingIndex(name.c_str());
-        if (binding_index < 0 || engine_ptr_->bindingIsInput(binding_index)) {
-            return false;
-        }
-        const infer1::Dims dimensions =
-            engine_ptr_->getBindingDimensions(binding_index);
-        const infer1::DataType data_type =
-            engine_ptr_->getBindingDataType(binding_index);
-        const std::size_t elements = samplesCommon::volume(dimensions);
-        const std::size_t bytes = elements * samplesCommon::getElementSize(data_type);
-        const void* device = buffer_ptr_->getDeviceBuffer(name);
-        if (device == nullptr || bytes == 0U) return false;
-
-        std::string safe_name = name;
-        for (char& character : safe_name) {
-            const bool valid = (character >= 'a' && character <= 'z') ||
-                (character >= 'A' && character <= 'Z') ||
-                (character >= '0' && character <= '9') ||
-                character == '_' || character == '-';
-            if (!valid) character = '_';
-        }
-        const std::string type_name = samplesCommon::data_type_to_string(data_type);
-        const std::string file_path = output_prefix + "." + safe_name +
-            (data_type == infer1::DataType::kBF ? ".bf16.bin" : ".fp32.bin");
-        void* host = nullptr;
-        if (rtHostAlloc(&host, bytes, 0U) != rtSuccess || host == nullptr) {
-            return false;
-        }
-        const bool copied =
-            rtMemcpyAsync(host, device, bytes, rtMemcpyDeviceToHost, stream) == rtSuccess &&
-            rtStreamSynchronize(stream) == rtSuccess;
-        if (!copied) {
-            rtFreeHost(host);
-            return false;
-        }
-        std::ofstream output(file_path, std::ios::binary | std::ios::trunc);
-        if (!output.write(static_cast<const char*>(host),
-                          static_cast<std::streamsize>(bytes))) {
-            rtFreeHost(host);
-            return false;
-        }
-        output.close();
-        rtFreeHost(host);
-
-        manifest << "    {\"name\": \"" << name << "\", \"dtype\": \""
-                 << type_name << "\", \"shape\": [";
-        for (int axis = 0; axis < dimensions.nbDims; ++axis) {
-            if (axis != 0) manifest << ", ";
-            manifest << dimensions.d[axis];
-        }
-        manifest << "], \"elements\": " << elements
-                 << ", \"bytes\": " << bytes
-                 << ", \"file\": \""
-                 << std::filesystem::path(file_path).filename().string() << "\"}"
-                 << (output_index + 1U == output_names_.size() ? "\n" : ",\n");
-        std::cout << "[DEBUG   ] Dumped inference binding " << name
-                  << " -> " << file_path << " (" << bytes << " bytes)\n";
-    }
-    manifest << "  ]\n}\n";
-    return static_cast<bool>(manifest);
-}
-
-bool RppInferEngine::dumpInputBinding(const std::string& output_prefix,
-                                      rtStream_t stream) const
-{
-    const auto& input_engine = staged_backbone_ ? backbone_engine_ptr_ : engine_ptr_;
-    const auto& input_buffers = staged_backbone_ ? backbone_buffer_ptr_ : buffer_ptr_;
-    if (output_prefix.empty() || stream == nullptr || input_engine == nullptr ||
-        input_buffers == nullptr || input_name_.empty()) {
-        return false;
-    }
-    const int binding_index = input_engine->getBindingIndex(input_name_.c_str());
-    if (binding_index < 0 || !input_engine->bindingIsInput(binding_index)) return false;
-    const infer1::Dims dimensions = input_engine->getBindingDimensions(binding_index);
-    const infer1::DataType data_type = input_engine->getBindingDataType(binding_index);
-    const std::size_t elements = samplesCommon::volume(dimensions);
-    const std::size_t bytes = elements * samplesCommon::getElementSize(data_type);
-    const void* device = input_buffers->getDeviceBuffer(input_name_);
-    if (device == nullptr || bytes == 0U) return false;
-
-    void* host = nullptr;
-    if (rtHostAlloc(&host, bytes, 0U) != rtSuccess || host == nullptr) return false;
-    const bool copied =
-        rtMemcpyAsync(host, device, bytes, rtMemcpyDeviceToHost, stream) == rtSuccess &&
-        rtStreamSynchronize(stream) == rtSuccess;
-    if (!copied) {
-        rtFreeHost(host);
-        return false;
-    }
-    const std::string file_path = output_prefix + ".model_input" +
-        (data_type == infer1::DataType::kBF ? ".bf16.bin" : ".fp32.bin");
-    std::ofstream output(file_path, std::ios::binary | std::ios::trunc);
-    const bool written = static_cast<bool>(
-        output.write(static_cast<const char*>(host),
-                     static_cast<std::streamsize>(bytes)));
-    output.close();
-    rtFreeHost(host);
-    if (!written) return false;
-    std::cout << "[DEBUG   ] Dumped model input " << input_name_
-              << " -> " << file_path << " (" << bytes << " bytes)\n";
-    return true;
 }

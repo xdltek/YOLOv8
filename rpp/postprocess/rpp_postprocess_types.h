@@ -29,7 +29,7 @@ struct YoloV8PostprocessProfile
     double head_pack_device_ms = 0.0;
     double candidate_compact_device_ms = 0.0;
     double nms_core_device_ms = 0.0;
-    double selected_gather_device_ms = 0.0;
+    double selected_gather_device_ms = 0.0; // Gather is included in the fused output span.
     double compact_device_ms = 0.0;
     double timing_residual_ms = 0.0;
     double device_to_host_device_ms = 0.0;

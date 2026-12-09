@@ -22,7 +22,7 @@ public:
      * @brief Store the ONNX path used during runtime engine initialization.
      * @param onnx_path Path to a YOLO-compatible ONNX model file.
      */
-    explicit RppInferEngine(const std::string& onnx_path, bool use_bf16_input = false)
+    explicit RppInferEngine(const std::string& onnx_path, bool use_bf16_input = true)
         : onnx_model_path_(onnx_path), use_bf16_input_(use_bf16_input) {}
     ~RppInferEngine();
 
@@ -75,18 +75,6 @@ public:
      */
     bool enqueue(rtStream_t stream);
 
-    /**
-     * @brief Copy inference output bindings to binary files for offline validation.
-     *
-     * This debug-only path is never called by the default inference pipeline and
-     * its additional D2H copies must not be included in product performance data.
-     */
-    bool dumpOutputBindings(const std::string& output_prefix,
-                            rtStream_t stream) const;
-    /** @brief Copy the model input binding for preprocessing diagnostics. */
-    bool dumpInputBinding(const std::string& output_prefix,
-                          rtStream_t stream) const;
-
 private:
     /** @brief Create execution state once and retain it for all submitted frames. */
     bool ensureExecutionContext();
@@ -103,15 +91,15 @@ private:
     std::shared_ptr<samplesCommon::RppBufferManager> middle_buffer_ptr_ {nullptr};
     std::unique_ptr<infer1::IExecutionContext> middle_context_ptr_ {nullptr};
     std::vector<std::string> stage_boundary_names_;
-    std::vector<void*> stage_boundary_buffers_;
+    std::vector<void*> stage_boundary_copy_sources_;
     std::vector<std::size_t> stage_boundary_offsets_;
     std::vector<std::size_t> stage_boundary_bytes_;
     std::vector<bool> stage_boundary_from_middle_;
     std::vector<std::string> stage_input_names_;
     std::vector<std::size_t> stage_input_offsets_;
+    void* backbone_writeback_scratch_ = nullptr;
     void* stage_combined_buffer_ = nullptr;
     std::size_t stage_combined_bytes_ = 0U;
-    bool stage_direct_boundary_binding_ = false;
     bool staged_backbone_ = false;
 
     int input_width_ = 0;
